@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PARAMS, EXPORT_QUALITY, PREVIEW_QUALITY, type ChipParams } from '../src/core/params';
 import { buildChipGrid, type ChipGrid } from '../src/core/geometry/chip';
 import { gridToMesh } from '../src/core/geometry/mesh';
-import { composePreset, varyParams } from '../src/core/presets/presets';
+import { composePreset, FORMS, MATERIALS, varyParams } from '../src/core/presets/presets';
 import { hashSeed } from '../src/core/rng';
 import { allFinite, checkClosedManifold, countFolds, countSelfPenetrations, meshVolume } from './helpers';
 
@@ -98,6 +98,80 @@ describe('géométrie du copeau', () => {
     expect(allFinite(m.positions)).toBe(true);
     expect(checkClosedManifold(m).ok).toBe(true);
     expect(m.positions.length / 3).toBeLessThanOrEqual(PREVIEW_QUALITY.maxVertices + 2 * 200 * 30);
+  });
+});
+
+describe('réalisme des bords, des faces et des ruptures', () => {
+  const steel = composePreset({ material: 'acier', process: 'tournage', form: '5.2' });
+  const at = (g: ChipGrid, i: number, j: number) => [0, 1, 2].map((c) => g.pos[(i * g.M + j) * 3 + c]);
+  const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const spread = (v: number[]) => {
+    const m = v.reduce((a, b) => a + b, 0) / v.length;
+    return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) / m;
+  };
+
+  it('une entaille reste au bord : elle ne déforme pas le milieu du copeau', () => {
+    const p: ChipParams = { ...DEFAULT_PARAMS, ...smooth, length: 20, radius: 400, pitch: 0, width: 2, thickness: 0.1, crackSide: 'B', crackDensity: 2, crackDepth: 0.3, crackIrregularity: 0.8 };
+    const g = buildChipGrid(p, 7, EXPORT_QUALITY);
+    const half: number[] = [];
+    const full: number[] = [];
+    for (let i = Math.floor(0.2 * g.rings); i < 0.8 * g.rings; i++) {
+      half.push(dist(at(g, i, 0), at(g, i, g.nW / 2)));
+      full.push(dist(at(g, i, 0), at(g, i, g.nW)));
+    }
+    expect(spread(half)).toBeLessThan(0.02);
+    expect(spread(full)).toBeGreaterThan(0.02);
+  });
+
+  it('la face de coupe est lisse le long du copeau, la face libre est lamellaire', () => {
+    const g = buildChipGrid({ ...steel, crackDensity: 0, macroNoise: 0, thicknessNoise: 0, wavinessAmp: 0 }, 3, EXPORT_QUALITY);
+    // Relief le long de la fibre : écart d'un point à la corde de ses voisins, au milieu de la face.
+    const relief = (j: number) => {
+      let sum = 0;
+      let n = 0;
+      for (let i = Math.floor(0.3 * g.rings); i < 0.7 * g.rings; i++, n++) {
+        const [a, b, c] = [at(g, i - 1, j), at(g, i, j), at(g, i + 1, j)];
+        sum += Math.hypot(...([0, 1, 2].map((k) => b[k] - 0.5 * (a[k] + c[k])) as [number, number, number]));
+      }
+      return sum / n;
+    };
+    const coupe = relief(g.nW / 2);
+    const libre = relief(g.nW + g.nE + g.nW / 2);
+    expect(libre).toBeGreaterThan(5 * coupe);
+  });
+
+  it('les ruptures sont grenues, et planes sans « cassure des extrémités »', () => {
+    // Grain : écart moyen de la face de rupture à la surface lisse tendue entre ses deux grands bords.
+    const grain = (endBreak: number) => {
+      const p: ChipParams = { ...DEFAULT_PARAMS, ...smooth, length: 20, radius: 400, pitch: 0, width: 1.2, thickness: 0.12, endBreak };
+      const g = buildChipGrid(p, 5, EXPORT_QUALITY);
+      const mid = Math.floor(g.rings / 2);
+      const t = [0, 1, 2].map((c) => at(g, mid + 1, 0)[c] - at(g, mid, 0)[c]);
+      const tl = Math.hypot(t[0], t[1], t[2]);
+      const h = (a: number, b: number) => {
+        const o = (a * (g.nE + 1) + b) * 3;
+        return (g.cap0[o] * t[0] + g.cap0[o + 1] * t[1] + g.cap0[o + 2] * t[2]) / tl;
+      };
+      let sum = 0;
+      for (let a = 1; a < g.nW; a++)
+        for (let b = 1; b < g.nE; b++) sum += Math.abs(h(a, b) - ((1 - b / g.nE) * h(a, 0) + (b / g.nE) * h(a, g.nE)));
+      return sum / ((g.nW - 1) * (g.nE - 1));
+    };
+    expect(grain(0)).toBeLessThan(0.0005);
+    expect(grain(0.5)).toBeGreaterThan(0.002);
+  });
+
+  it('reste un solide fermé et de volume positif pour chaque matière et chaque forme', { timeout: 60000 }, () => {
+    for (const m of MATERIALS)
+      for (const f of FORMS) {
+        const p = composePreset({ material: m.id, process: 'tournage', form: f.id });
+        const g = buildChipGrid({ ...p, length: Math.min(p.length, 12), avoidOverlap: false }, 11, { ...PREVIEW_QUALITY, maxVertices: 6000 });
+        const mesh = gridToMesh(g);
+        const label = `${m.id} ISO ${f.id}`;
+        expect(allFinite(mesh.positions), label).toBe(true);
+        expect(checkClosedManifold(mesh).ok, label).toBe(true);
+        expect(meshVolume(mesh), label).toBeGreaterThan(0);
+      }
   });
 });
 

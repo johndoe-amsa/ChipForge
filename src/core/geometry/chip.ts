@@ -40,7 +40,7 @@ export interface ChipGrid {
   M: number;
   /** Positions finales (repère local, mm) : rings × M × 3. */
   pos: Float64Array;
-  /** Positions sans micro-reliefs, pour un dépliage UV propre. */
+  /** Surface de dépliage UV : bords réels (entailles comprises), sans micro-reliefs. */
   base: Float64Array;
   /** Carreaux d'extrémité (grille de Coons) : (nW + 1) × (nE + 1) × 3. */
   cap0: Float64Array;
@@ -72,6 +72,22 @@ interface Longi {
   burrA: number;
   burrB: number;
   segPhase: number;
+  /** Abscisses latérales (mm) des bords réels, entailles et dents comprises. */
+  xA: number;
+  xB: number;
+  /** Force du déchirement des lèvres (0 = bords lisses). */
+  torn: number;
+  /** Déchirure locale de chaque bord (0 = bord sain, 1 = fond d'une entaille). */
+  tearA: number;
+  tearB: number;
+  /** Soulèvement local de la lèvre de chaque bord (mm). */
+  liftA: number;
+  liftB: number;
+  /** Étirement local de la lèvre (0–1), variable le long du bord. */
+  thinA: number;
+  thinB: number;
+  /** Amincissement par striction au voisinage d'une rupture (0–1). */
+  neck: number;
 }
 
 interface Edges {
@@ -83,47 +99,70 @@ interface Edges {
   ylA: number;
   ycB: number;
   ylB: number;
+  /** Retraits des bords de la face (mm) et exposants de leur répartition sur la largeur. */
+  DA: number;
+  DB: number;
+  eA: number;
+  eB: number;
 }
 
 function newLongi(): Longi {
-  return { s: 0, halfW: 0, crackA: 0, crackB: 0, tBase: 0, wav: 0, burrA: 0, burrB: 0, segPhase: 0 };
+  return { s: 0, halfW: 0, crackA: 0, crackB: 0, tBase: 0, wav: 0, burrA: 0, burrB: 0, segPhase: 0, xA: 0, xB: 0, torn: 0, tearA: 0, tearB: 0, liftA: 0, liftB: 0, thinA: 0, thinB: 0, neck: 0 };
 }
 
 function newEdges(): Edges {
-  return { xAin: 0, xBin: 0, dA: 0, dB: 0, ycA: 0, ylA: 0, ycB: 0, ylB: 0 };
+  return { xAin: 0, xBin: 0, dA: 0, dB: 0, ycA: 0, ylA: 0, ycB: 0, ylB: 0, DA: 0, DB: 0, eA: 1, eB: 1 };
 }
 
-/** Liste triée d'entailles en V le long d'un bord. */
+/**
+ * Déchirures le long d'un bord, triées par abscisse. Comme sur un vrai copeau, elles ne se
+ * ressemblent pas : beaucoup de petites amorces et quelques déchirures franches, un flanc raide
+ * et un flanc couché, un fond plus ou moins aigu.
+ */
 class CrackLine {
   readonly pos: Float64Array;
   readonly depth: Float64Array;
-  readonly hw: Float64Array;
+  /** Demi-largeurs de part et d'autre du fond. */
+  readonly hwL: Float64Array;
+  readonly hwR: Float64Array;
+  /** Exposant du profil : > 1 fond aigu, < 1 fond arrondi. */
+  readonly pw: Float64Array;
 
   constructor(rng: Rng, L: number, density: number, depth: number, irr: number) {
-    const ps: number[] = [];
-    const ds: number[] = [];
-    const hs: number[] = [];
+    const v: [number, number, number, number, number][] = [];
     if (density > 0 && depth > 0) {
       const spacing = 1 / density;
       let s = rng.next() * spacing;
-      while (s < L && ps.length < 20000) {
-        const d = depth * (1 - irr * 0.85 * rng.next());
-        ps.push(s);
-        ds.push(d);
-        hs.push(Math.max(d * (0.45 + 0.5 * rng.next()), 0.01));
-        s += spacing * (1 + irr * (rng.next() - 0.5) * 1.6);
+      while (s < L && v.length < 20000) {
+        const heavy = 0.12 + 1.25 * Math.pow(rng.next(), 2.4);
+        const d = depth * (1 + (heavy - 1) * irr);
+        const hw = Math.max(d * (0.35 + 0.75 * rng.next()), 0.008);
+        const skew = irr * 0.75 * (2 * rng.next() - 1);
+        v.push([s, d, hw * (1 + skew), hw * (1 - skew), 1.25 + irr * (1.5 * rng.next() - 0.55)]);
+        // Espacement très dispersé : déchirures groupées, puis portions presque intactes.
+        const gap = 1 - irr + irr * Math.min(3.5, -Math.log(1 - 0.98 * rng.next()));
+        s += spacing * Math.max(0.12, gap);
       }
     }
-    this.pos = Float64Array.from(ps);
-    this.depth = Float64Array.from(ds);
-    this.hw = Float64Array.from(hs);
+    const col = (k: number) => Float64Array.from(v, (c) => c[k]);
+    this.pos = col(0);
+    this.depth = col(1);
+    this.hwL = col(2);
+    this.hwR = col(3);
+    this.pw = col(4);
   }
 
   get meanHalfWidth(): number {
-    if (this.hw.length === 0) return 0;
+    const n = this.pos.length;
+    if (n === 0) return 0;
     let t = 0;
-    for (const v of this.hw) t += v;
-    return t / this.hw.length;
+    let w = 0;
+    // Pondérée par la profondeur : ce sont les déchirures visibles qui imposent la résolution.
+    for (let k = 0; k < n; k++) {
+      t += this.depth[k] * 0.5 * (this.hwL[k] + this.hwR[k]);
+      w += this.depth[k];
+    }
+    return t / w;
   }
 
   at(s: number): number {
@@ -137,13 +176,17 @@ class CrackLine {
       else hi = mid - 1;
     }
     let c = 0;
-    for (let k = Math.max(0, lo - 2); k <= Math.min(n - 1, lo + 2); k++) {
-      const t = 1 - Math.abs(s - this.pos[k]) / this.hw[k];
-      if (t > 0) c = Math.max(c, this.depth[k] * Math.pow(t, 1.3));
+    for (let k = Math.max(0, lo - 3); k <= Math.min(n - 1, lo + 3); k++) {
+      const u = s - this.pos[k];
+      const t = 1 - (u < 0 ? -u / this.hwL[k] : u / this.hwR[k]);
+      if (t > 0) c = Math.max(c, this.depth[k] * Math.pow(t, this.pw[k]));
     }
     return c;
   }
 }
+
+/** Part d'épaisseur perdue au bord d'une lèvre étirée : plus fine là où elle est déchirée. */
+const lip = (thin: number, tear: number) => Math.min(0.78, 0.36 + 0.36 * thin + 0.2 * tear);
 
 /** Évaluation de la section transversale (coordonnées x largeur / y épaisseur). */
 class SectionEval {
@@ -160,11 +203,21 @@ class SectionEval {
   attWav = 1;
   attNoise = 1;
   attCrack = 1;
+  /** Bruit de la face de coupe, étiré le long de la fibre : seule la résolution en largeur compte. */
+  attRake = 1;
   /** Amplitude (mm) et échelle (mm) du déchiquetage des bords. */
   ragged = 0;
   raggedScale = 0.1;
+  /** Dents de bord formées par les lamelles (mm). */
+  tooth = 0;
+  /** Déchirement des bords (0–1) : lèvres amincies et soulevées ; longueur caractéristique (mm). */
+  feather = 0;
+  featherLen = 0.05;
+  /** Granulation des flancs déchirés. */
+  flankRough = 0;
   sppLam = 99;
   sppSeg = 99;
+  private hw = 0.05;
 
   constructor(
     private readonly p: ChipParams,
@@ -186,6 +239,7 @@ class SectionEval {
   setResolution(hs: number, hw: number): void {
     const p = this.p;
     const spp = (f: number, h: number) => (f > 0 ? 1 / (f * h) : 99);
+    this.hw = hw;
     this.sppLam = spp(p.lamellaFreq, hs);
     this.sppSeg = spp(p.segmentFreq, hs);
     this.attLam = smoothstep(2, 4, this.sppLam);
@@ -194,13 +248,18 @@ class SectionEval {
     this.attStr = smoothstep(2, 4, spp(p.striationFreq, hw));
     const ns = Math.max(1e-4, p.microNoiseScale);
     this.attNoise = smoothstep(1.2, 2.5, ns / Math.max(hs, hw));
+    this.attRake = smoothstep(1.2, 2.5, ns / hw);
     // Entailles plus étroites que le pas d'anneau : estompées plutôt qu'échantillonnées au hasard.
     const hwCrack = Math.min(this.cracksA.meanHalfWidth || Infinity, this.cracksB.meanHalfWidth || Infinity);
     this.attCrack = Number.isFinite(hwCrack) ? smoothstep(0.6, 1.6, hwCrack / hs) : 1;
-    const p2 = this.p;
-    this.raggedScale = Math.max(0.03, 0.6 * p2.crackDepth + 0.02);
-    this.ragged =
-      p2.crackDensity > 0 ? 0.3 * p2.crackDepth * (0.4 + 0.6 * p2.crackIrregularity) * smoothstep(1, 2.5, this.raggedScale / hs) : 0;
+    this.raggedScale = Math.max(0.03, 0.6 * p.crackDepth + 0.02);
+    const torn = p.crackDensity > 0 && p.crackDepth > 0;
+    const rag = torn ? p.crackDepth * (0.4 + 0.6 * p.crackIrregularity) : 0;
+    this.ragged = 0.3 * rag * smoothstep(1, 2.5, this.raggedScale / hs);
+    this.tooth = p.lamellaAmp > 0 ? 0.35 * rag * this.attLam : 0;
+    this.featherLen = 0.45 * p.thickness;
+    this.feather = torn ? Math.min(1, p.crackDepth / (0.5 * p.thickness)) * smoothstep(0.7, 1.6, this.featherLen / hw) : 0;
+    this.flankRough = torn ? (0.3 + 0.7 * p.crackIrregularity) * smoothstep(1.2, 2.5, (0.4 * p.thickness) / hs) : 0;
   }
 
   /** Atténuation moyenne pondérée des micro-reliefs, pour information. */
@@ -238,18 +297,37 @@ class SectionEval {
       neckF = Math.max(0.08, 1 - p.neck * Math.min(1, acc));
     }
     let halfW = 0.5 * p.width * mW * neckF;
-    if (micro && p.macroNoise > 0) halfW *= 1 + 0.05 * p.macroNoise * this.noise.noise1(s / Math.max(0.1, p.macroNoiseScale) + 901.3);
+    if (micro && p.macroNoise > 0) halfW *= 1 + p.macroNoise * (0.05 * this.noise.noise1(s / Math.max(0.1, p.macroNoiseScale) + 901.3) - 0.04 * Math.abs(this.noise.noise1(s / Math.max(0.1, 0.2 * p.macroNoiseScale) + 977.1)));
     out.s = s;
     out.halfW = halfW;
     out.tBase = p.thickness * mT * Math.sqrt(neckF);
+    out.xA = -halfW;
+    out.xB = halfW;
+    out.neck = 0;
     if (micro) {
       let cA = this.attCrack > 0 ? this.cracksA.at(s) * this.attCrack : 0;
       let cB = this.attCrack > 0 ? this.cracksB.at(s) * this.attCrack : 0;
+      const local = Math.min(1, halfW / (0.5 * p.width));
       const lim = 0.42 * 2 * halfW;
-      cA = Math.min(cA, lim);
-      cB = Math.min(cB, lim);
+      cA = Math.min(cA * local, lim);
+      cB = Math.min(cB * local, lim);
       out.crackA = cA;
       out.crackB = cB;
+      const dref = Math.max(p.crackDepth, 1e-6);
+      out.torn = this.feather;
+      out.tearA = Math.min(1, cA / dref);
+      out.tearB = Math.min(1, cB / dref);
+      if (this.feather > 0) {
+        const a = 0.3 * this.feather * out.tBase;
+        const sc = Math.max(0.1, 2.5 * p.thickness);
+        out.liftA = a * this.noise.fbm1(s / sc + 137.9, 2);
+        out.liftB = a * this.noise.fbm1(s / sc + 283.1, 2);
+        out.thinA = 0.5 + 0.5 * this.noise.fbm1(s / (1.6 * sc) + 337.7, 3);
+        out.thinB = 0.5 + 0.5 * this.noise.fbm1(s / (1.6 * sc) + 389.3, 3);
+      } else {
+        out.liftA = 0;
+        out.liftB = 0;
+      }
       out.wav =
         p.wavinessFreq > 0
           ? (p.wavinessAmp / 1000) *
@@ -264,6 +342,11 @@ class SectionEval {
     } else {
       out.crackA = 0;
       out.crackB = 0;
+      out.torn = 0;
+      out.tearA = 0;
+      out.tearB = 0;
+      out.liftA = 0;
+      out.liftB = 0;
       out.wav = 0;
       out.burrA = 0;
       out.burrB = 0;
@@ -272,11 +355,41 @@ class SectionEval {
     return out;
   }
 
-  /** Ordonnée d'une face au paramètre latéral ξ ∈ [-1, 1]. */
+  /**
+   * Lamelles de cisaillement (0 = creux, ~1 = sommet) : bourrelets arrondis séparés par des sillons
+   * vifs, chacun avec sa propre hauteur, variable sur la largeur (certains s'éteignent en
+   * chemin), au tracé irrégulier et cintré par le frottement des bords.
+   */
+  private lamella(s: number, xi: number, halfW: number): number {
+    const p = this.p;
+    const n = this.noise;
+    const f = p.lamellaFreq;
+    const irr = p.lamellaIrregularity;
+    const u =
+      f * (s + 0.22 * halfW * xi * xi) +
+      irr * (1.1 * n.noise2(s * f * 0.13 + 3.1, xi * 1.3 + 71.3) + 0.3 * n.noise2(s * f * 0.45 + 19.7, xi * 3.3 + 23.9));
+    const k = Math.floor(u);
+    const fr = u - k;
+    const a = 0.66;
+    const t = fr < a ? fr / a - 1 : (fr - a) / (1 - a);
+    const lump = 1 - t * t;
+    const sine = 0.5 - 0.5 * Math.cos(TAU * fr);
+    const blend = Math.min(1, Math.max(0, (this.sppLam - 3) / 4));
+    const h = Math.min(1.35, Math.max(0.06, 0.78 + irr * (0.75 * n.noise2(k * 0.731 + 17.3, xi * 1.7 + 5.1) + 0.4 * n.noise1(s * f * 0.07 + 77.7))));
+    return h * (sine + (lump - sine) * blend);
+  }
+
+  /** Épaisseur de la section au paramètre latéral ξ, sans micro-reliefs ni déchirures. */
+  private smoothThickness(l: Longi, xi: number): number {
+    const p = this.p;
+    const t = l.tBase * (1 + p.taper * xi) * (1 - p.edgeThinning * xi * xi * xi * xi);
+    return l.neck > 0 ? t * (1 - l.neck * (0.75 + 0.5 * this.noise.noise1(xi * 3.7 + 211.3))) : t;
+  }
+
+  /** Ordonnée d'une face au paramètre latéral ξ ∈ [-1, 1] (position réelle dans la largeur). */
   faceY(l: Longi, xi: number, libre: boolean, micro: boolean): number {
     const p = this.p;
-    const ax = Math.abs(xi);
-    let t = l.tBase * (1 + p.taper * xi) * (1 - p.edgeThinning * ax * ax * ax * ax);
+    let t = this.smoothThickness(l, xi);
     if (micro && p.thicknessNoise > 0) {
       t *= 1 + p.thicknessNoise * this.noise.noise2(l.s / Math.max(0.2, 2 * p.width) + 13.7, xi * 0.9 + 33.3);
     }
@@ -290,20 +403,34 @@ class SectionEval {
       const v = (1 + eps - Math.sqrt(xi * xi + eps * eps) - v1) / (1 - v1);
       mid = p.camber * (arc + (v - arc) * p.camberShape);
     }
+    const x = xi * l.halfW;
+    let edge = 0;
+    if (l.torn > 0) {
+      // Lèvres déchirées : la matière s'étire et s'amincit vers le bord réel, puis se soulève.
+      const inv = 1 / this.featherLen;
+      const wA = Math.exp(-Math.max(0, x - l.xA) * inv);
+      const wB = Math.exp(-Math.max(0, l.xB - x) * inv);
+      t *= 1 - l.torn * (wA * lip(l.thinA, l.tearA) + wB * lip(l.thinB, l.tearB));
+      mid += wA * l.liftA + wB * l.liftB;
+      edge = Math.max(wA, wB);
+    }
     if (!micro) return libre ? mid + t / 2 : mid - t / 2;
     mid += l.wav * (1 + 0.2 * xi);
-    const x = xi * l.halfW;
     if (!libre) {
+      // Face de coupe, laminée contre l'outil : stries continues dans le sens de l'écoulement.
       let dc = 0;
       if (p.striationAmp > 0 && p.striationFreq > 0 && this.attStr > 0) {
-        const v = x * p.striationFreq + 0.35 * this.noise.noise1(x * p.striationFreq * 0.21 + 5.5);
-        dc +=
-          (p.striationAmp / 1000) *
-          this.attStr *
-          (0.65 * Math.sin(TAU * v) + 0.35 * Math.sin(TAU * 2.1 * v + 1.3)) *
-          (0.65 + 0.35 * this.noise.noise2(l.s * 0.15 + 9.1, x * p.striationFreq * 0.4));
+        const n = this.noise;
+        const v = x * p.striationFreq;
+        const a = n.noise2(v + 5.5, l.s * 0.07 + 9.1);
+        const b = n.noise2(v * 0.37 + 51.5, l.s * 0.04 + 3.7);
+        const att2 = smoothstep(2, 4, 1 / (2.7 * p.striationFreq * this.hw));
+        const c = att2 > 0 ? att2 * n.noise2(v * 2.7 + 87.1, l.s * 0.13 + 61.9) : 0;
+        // Quelques sillons nettement plus marqués que les autres (grains arrachés à l'arête).
+        const deep = Math.max(0, a - 0.35);
+        dc += (p.striationAmp / 1000) * this.attStr * (0.9 * a + 0.8 * b + 0.45 * c + 2.6 * deep * deep);
       }
-      dc += this.surfNoise(l.s, x, 0);
+      dc += this.rakeNoise(l.s, x);
       dc = Math.max(-0.25 * t, Math.min(0.25 * t, dc));
       return mid - t / 2 - dc;
     }
@@ -320,19 +447,11 @@ class SectionEval {
     }
     let dl = 0;
     if (p.lamellaAmp > 0 && p.lamellaFreq > 0 && this.attLam > 0) {
-      const irr = p.lamellaIrregularity;
-      const u =
-        l.s * p.lamellaFreq + irr * (0.9 * this.noise.noise2(l.s * p.lamellaFreq * 0.11 + 3.1, xi * 1.3 + 71.3) + 0.35 * xi);
-      const fr = u - Math.floor(u);
-      const a = 0.78;
-      const tri = fr < a ? fr / a : (1 - fr) / (1 - a);
-      const sine = 0.5 - 0.5 * Math.cos(TAU * fr);
-      const blend = Math.min(1, Math.max(0, (this.sppLam - 3) / 6));
-      const prof = sine + (tri - sine) * blend;
-      const mod = 1 + 0.6 * irr * this.noise.noise1(l.s * p.lamellaFreq * 0.07 + 77.7);
-      dl += (p.lamellaAmp / 1000) * this.attLam * (prof - 0.5) * mod;
+      // La hauteur des lamelles suit l'épaisseur locale : elles s'effacent dans les parties minces.
+      const thin = Math.min(1, l.tBase / p.thickness);
+      dl += (p.lamellaAmp / 1000) * thin * this.attLam * (1 + 0.5 * edge) * (this.lamella(l.s, xi, l.halfW) - 0.5);
     }
-    dl += this.surfNoise(l.s, x, 1);
+    dl += this.surfNoise(l.s, x);
     if (l.burrB > 0 && xi > 0.6) {
       const k = smoothstep(0.65, 1, xi);
       dl += l.burrB * k * k;
@@ -344,86 +463,150 @@ class SectionEval {
     dl = Math.max(-0.3 * t, dl);
     y += dl;
     // Épaisseur minimale garantie
-    return Math.max(y, mid - t / 2 + 0.35 * t);
+    return Math.max(y, mid - t / 2 + 0.3 * t);
   }
 
-  private surfNoise(s: number, x: number, face: number): number {
+  /** Rugosité de la face libre, granuleuse. */
+  private surfNoise(s: number, x: number): number {
     const p = this.p;
     if (p.microNoise <= 0 || this.attNoise <= 0) return 0;
     const sc = Math.max(1e-3, p.microNoiseScale);
     const a = s / sc;
     const b = x / sc;
-    const off = face * 173.3;
-    return (
-      (p.microNoise / 1000) *
-      this.attNoise *
-      this.noise.fbm2(0.8 * a + 0.6 * b + off, -0.6 * a + 0.8 * b + 41.7 + off, 2)
-    );
+    return (p.microNoise / 1000) * this.attNoise * this.noise.fbm2(0.8 * a + 0.6 * b + 173.3, -0.6 * a + 0.8 * b + 215, 2);
+  }
+
+  /** Rugosité de la face de coupe : même grain, étiré par le frottement et bien plus faible. */
+  private rakeNoise(s: number, x: number): number {
+    const p = this.p;
+    if (p.microNoise <= 0 || this.attRake <= 0) return 0;
+    const sc = Math.max(1e-3, p.microNoiseScale);
+    return 0.35 * (p.microNoise / 1000) * this.attRake * this.noise.noise2(s / (14 * sc) + 7.7, x / sc + 41.7);
+  }
+
+  /**
+   * Bords de la surface de dépliage, calés sur les bords réels (`real`, `from`) : mêmes
+   * positions dans la largeur et mêmes lèvres, sans relief. La texture ne s'étire donc pas au bord
+   * des entailles.
+   */
+  smoothEdges(l: Longi, real: Longi, from: Edges, out: Edges): Edges {
+    l.halfW = real.halfW;
+    l.xA = real.xA;
+    l.xB = real.xB;
+    l.torn = real.torn;
+    l.tearA = real.tearA;
+    l.tearB = real.tearB;
+    l.liftA = real.liftA;
+    l.liftB = real.liftB;
+    l.thinA = real.thinA;
+    l.thinB = real.thinB;
+    l.neck = real.neck;
+    Object.assign(out, from);
+    out.ycA = this.faceY(l, from.xAin / l.halfW, false, false);
+    out.ylA = this.faceY(l, from.xAin / l.halfW, true, false);
+    out.ycB = this.faceY(l, from.xBin / l.halfW, false, false);
+    out.ylB = this.faceY(l, from.xBin / l.halfW, true, false);
+    return out;
   }
 
   edges(l: Longi, micro: boolean, out: Edges): Edges {
     const p = this.p;
-    let xA = -l.halfW + l.crackA;
-    let xB = l.halfW - l.crackB;
+    const W = l.halfW;
+    let cutA = l.crackA;
+    let cutB = l.crackB;
+    // Là où le copeau se rétrécit (pointe, liaison), les dents de ses bords rapetissent avec lui.
+    const sc0 = Math.min(1, W / (0.5 * p.width));
     if (micro && this.ragged > 0) {
       // Bord déchiqueté : petites dents irrégulières entre les entailles.
       const sc = this.raggedScale;
-      xA += this.ragged * (0.5 + 0.5 * this.noise.fbm1(l.s / sc + 613.7, 2));
-      xB -= this.ragged * (0.5 + 0.5 * this.noise.fbm1(l.s / sc + 719.3, 2));
+      cutA += sc0 * this.ragged * (0.5 + 0.5 * this.noise.fbm1(l.s / sc + 613.7, 3));
+      cutB += sc0 * this.ragged * (0.5 + 0.5 * this.noise.fbm1(l.s / sc + 719.3, 3));
     }
-    out.ycA = this.faceY(l, -1, false, micro);
-    out.ylA = this.faceY(l, -1, true, micro);
-    out.ycB = this.faceY(l, 1, false, micro);
-    out.ylB = this.faceY(l, 1, true, micro);
-    const hhA = Math.max((out.ylA - out.ycA) / 2, 1e-5);
-    const hhB = Math.max((out.ylB - out.ycB) / 2, 1e-5);
+    if (micro && this.tooth > 0) {
+      // Chaque lamelle se termine par une languette : le bord recule dans les sillons.
+      // Par endroits seulement : ailleurs, le bord a été lissé ou arraché d'un bloc.
+      const g = this.noise;
+      const zA = Math.max(0, 0.55 + 1.3 * g.noise1(l.s / 0.7 + 451.3));
+      const zB = Math.max(0, 0.55 + 1.3 * g.noise1(l.s / 0.7 + 523.9));
+      cutA += sc0 * this.tooth * zA * Math.max(0, 1 - this.lamella(l.s, -1, W));
+      cutB += sc0 * this.tooth * zB * Math.max(0, 1 - this.lamella(l.s, 1, W));
+    }
+    const xA = -W + Math.min(cutA, 0.84 * W);
+    const xB = W - Math.min(cutB, 0.84 * W);
+    l.xA = xA;
+    l.xB = xB;
+    const xiA = xA / W;
+    const xiB = xB / W;
+    const thin = micro ? this.feather : 0;
+    const hhA = Math.max(0.5 * this.smoothThickness(l, xiA) * (1 - thin * lip(l.thinA, l.tearA)), 1e-5);
+    const hhB = Math.max(0.5 * this.smoothThickness(l, xiB) * (1 - thin * lip(l.thinB, l.tearB)), 1e-5);
     const k = 0.04 + 0.96 * p.edgeRoundness;
     const lim = 0.45 * Math.max(1e-4, (xB - xA) / 2);
     out.dA = Math.min(k * hhA, lim);
     out.dB = Math.min(k * hhB, lim);
     out.xAin = xA + out.dA;
     out.xBin = xB - out.dB;
+    out.ycA = this.faceY(l, out.xAin / W, false, micro);
+    out.ylA = this.faceY(l, out.xAin / W, true, micro);
+    out.ycB = this.faceY(l, out.xBin / W, false, micro);
+    out.ylB = this.faceY(l, out.xBin / W, true, micro);
+    // Le retrait d'un bord est absorbé près de ce bord : une entaille ne déforme pas toute la
+    // largeur. L'exposant garde des colonnes ordonnées même pour une entaille profonde.
+    out.DA = out.xAin + W;
+    out.DB = W - out.xBin;
+    out.eA = Math.min(4, Math.max(1, (0.8 * W) / out.DA));
+    out.eB = Math.min(4, Math.max(1, (0.8 * W) / out.DB));
     return out;
+  }
+
+  /** Abscisse (mm) dans la largeur de la colonne de paramètre ξ ∈ [-1, 1]. */
+  private columnX(l: Longi, e: Edges, xi: number): number {
+    const q = xi * xi;
+    if (xi < 0) return l.halfW * xi + e.DA * (e.eA === 4 ? q * q : Math.pow(-xi, e.eA));
+    return l.halfW * xi - e.DB * (e.eB === 4 ? q * q : Math.pow(xi, e.eB));
   }
 
   /** Point j du périmètre → (x, y). Écrit dans out[o], out[o + 1]. */
   point(l: Longi, e: Edges, j: number, micro: boolean, out: Float64Array, o: number): void {
     const nW = this.nW;
     const nE = this.nE;
-    if (j < nW) {
-      if (j === 0) {
-        out[o] = e.xAin;
-        out[o + 1] = e.ycA;
-        return;
-      }
-      const xi = -1 + (2 * j) / nW;
-      out[o] = e.xAin + (e.xBin - e.xAin) * (j / nW);
-      out[o + 1] = this.faceY(l, xi, false, micro);
+    const inFace = j < nW ? 0 : j >= nW + nE && j < 2 * nW + nE ? 1 : -1;
+    if (inFace >= 0) {
+      const k = inFace === 0 ? j : j - nW - nE;
+      const xi = inFace === 0 ? -1 + (2 * k) / nW : 1 - (2 * k) / nW;
+      const x = this.columnX(l, e, xi);
+      out[o] = x;
+      out[o + 1] = this.faceY(l, x / l.halfW, inFace === 1, micro);
       return;
     }
-    if (j < nW + nE) {
-      const b = j - nW;
-      const a = -Math.PI / 2 + (Math.PI * b) / nE;
-      out[o] = e.xBin + e.dB * Math.cos(a);
-      out[o + 1] = (e.ycB + e.ylB) / 2 + ((e.ylB - e.ycB) / 2) * Math.sin(a);
+    // Flancs : du bord d'une face à l'autre, arrondis, granuleux quand le bord est déchiré.
+    const isB = j < nW + nE;
+    const b = isB ? j - nW : j - 2 * nW - nE;
+    const x0 = isB ? e.xBin : e.xAin;
+    const d = isB ? e.dB : e.dA;
+    const yc = isB ? e.ycB : e.ycA;
+    const yl = isB ? e.ylB : e.ylA;
+    const v = isB ? b / nE : 1 - b / nE;
+    if (b === 0) {
+      out[o] = x0;
+      out[o + 1] = isB ? yc : yl;
       return;
     }
-    if (j < 2 * nW + nE) {
-      const k = j - nW - nE;
-      if (k === 0) {
-        out[o] = e.xBin;
-        out[o + 1] = e.ylB;
-        return;
-      }
-      const xi = 1 - (2 * k) / nW;
-      out[o] = e.xAin + (e.xBin - e.xAin) * ((xi + 1) / 2);
-      out[o + 1] = this.faceY(l, xi, true, micro);
-      return;
+    const a = -Math.PI / 2 + Math.PI * v;
+    let bulge = 1;
+    let shift = 0;
+    if (micro && this.flankRough > 0) {
+      const sc = 0.4 * this.p.thickness;
+      const w = 4 * v * (1 - v);
+      const q = isB ? 401.3 : 557.9;
+      // Grain fin, aligné en travers du bord comme les traces de déchirement.
+      const g = this.noise.noise2(l.s / sc + q, v * 2.3 + 11.9) + 0.8 * this.noise.noise2((2.9 * l.s) / sc + q + 60.1, v * 1.2 + 47.7);
+      bulge += 0.9 * this.flankRough * w * g;
+      shift = 0.12 * this.flankRough * w * (yl - yc) * this.noise.noise2(l.s / (2.2 * sc) + (isB ? 91.7 : 33.1), v * 1.7 + 71.9);
     }
-    const b = j - 2 * nW - nE;
-    const a = Math.PI / 2 - (Math.PI * b) / nE;
-    out[o] = e.xAin - e.dA * Math.cos(a);
-    out[o + 1] = (e.ycA + e.ylA) / 2 + ((e.ylA - e.ycA) / 2) * Math.sin(a);
+    const dx = d * Math.max(0.4, bulge) * Math.cos(a);
+    out[o] = isB ? x0 + dx : x0 - dx;
+    out[o + 1] = (yc + yl) / 2 + ((yl - yc) / 2) * Math.sin(a) + shift;
   }
 
   /** Paramètre latéral d'un point du périmètre (pour la cassure des extrémités). */
@@ -434,6 +617,16 @@ class SectionEval {
     if (j < nW + nE) return 1;
     if (j < 2 * nW + nE) return 1 - (2 * (j - nW - nE)) / nW;
     return -1;
+  }
+
+  /** Position dans l'épaisseur d'un point du périmètre : 0 = face de coupe, 1 = face libre. */
+  through(j: number): number {
+    const nW = this.nW;
+    const nE = this.nE;
+    if (j < nW) return 0;
+    if (j < nW + nE) return (j - nW) / nE;
+    if (j < 2 * nW + nE) return 1;
+    return 1 - (j - 2 * nW - nE) / nE;
   }
 }
 
@@ -615,6 +808,42 @@ function coons(ring: Float64Array, ro: number, nW: number, nE: number, dim: numb
   return g;
 }
 
+/** Normale (unitaire) d'un anneau fermé, par la méthode de Newell. */
+function capRing(ring: Float64Array, o: number, M: number): [number, number, number] {
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  for (let j = 0; j < M; j++) {
+    const a = o + j * 3;
+    const b = o + ((j + 1) % M) * 3;
+    nx += (ring[a + 1] - ring[b + 1]) * (ring[a + 2] + ring[b + 2]);
+    ny += (ring[a + 2] - ring[b + 2]) * (ring[a] + ring[b]);
+    nz += (ring[a] - ring[b]) * (ring[a + 1] + ring[b + 1]);
+  }
+  const l = len3(nx, ny, nz) || 1;
+  return [nx / l, ny / l, nz / l];
+}
+
+/**
+ * Relief grenu d'une face de rupture : déplacement des points intérieurs du carreau le long de sa
+ * normale, nul au contour (partagé avec les autres faces).
+ */
+function roughenCap(g: Float64Array, n: [number, number, number], nW: number, nE: number, noise: Noise, amp: number, hw: number, off: number): void {
+  for (let a = 1; a < nW; a++) {
+    for (let b = 1; b < nE; b++) {
+      const v = b / nE;
+      const w = Math.min(1, 5 * v * (1 - v)) * Math.min(1, a / 2, (nW - a) / 2);
+      // Coordonnées en mailles : le grain le plus fin suit la résolution disponible.
+      const x = (a * hw) / Math.max(2.2 * hw, 0.05);
+      const d = amp * w * (0.65 * noise.noise2(x + off + 501.7, v * 2.1 + 13.7) + 0.35 * noise.noise2(2.3 * x + off + 733.1, v * 3.4 + 29.9));
+      const o = (a * (nE + 1) + b) * 3;
+      g[o] += d * n[0];
+      g[o + 1] += d * n[1];
+      g[o + 2] += d * n[2];
+    }
+  }
+}
+
 function signedVolume(grid: Omit<ChipGrid, 'flip' | 'colliders' | 'info'>): number {
   const { rings, nW, nE, M, pos, cap0, cap1 } = grid;
   let vol = 0;
@@ -695,22 +924,38 @@ export function buildChipGrid(p: ChipParams, seed: number, q: QualitySettings): 
   const hs = L / Ns;
   sec.setResolution(hs, (p.width * Math.max(p.widthStart, p.widthEnd, 1)) / nW);
 
-  // Cassure des extrémités : décalages longitudinaux dépendant de la position latérale.
+  // Cassure des extrémités : décalages longitudinaux dépendant de la position sur le pourtour.
+  // Rupture ductile : contour déchiqueté à plusieurs échelles, plan de cisaillement incliné à
+  // travers l'épaisseur, section amincie (striction) juste avant la rupture.
   const breakNoise = new Noise(seed ^ 0x3c6ef372);
   const brk = p.endBreak * p.width;
+  const hwRes = (p.width * Math.max(p.widthStart, p.widthEnd, 1)) / nW;
   const slant0 = (breakNoise.noise1(0.37) > 0 ? 1 : -1) * 0.12;
   const slant1 = (breakNoise.noise1(5.71) > 0 ? 1 : -1) * 0.12;
-  const zone = Math.min(0.35 * L, Math.max(4 * 0.42 * brk, 1.5 * p.width));
+  const shear = Math.min(0.9 * p.thickness * p.endBreak, 0.12 * L);
+  const zone = Math.min(0.35 * L, Math.max(4 * (0.42 * brk + shear), 1.5 * p.width));
   const dMax = zone / 2;
   const delta0 = new Float64Array(M);
   const delta1 = new Float64Array(M);
+  // Dents du contour : seules les échelles que la largeur du maillage peut représenter.
+  const attJag = smoothstep(1.2, 2.5, p.width / 12 / hwRes);
+  const attFine = smoothstep(1.2, 2.5, p.width / 34 / hwRes);
+  const jag = (xi: number, v: number, off: number) =>
+    (0.05 + 0.09 * Math.abs(breakNoise.noise1(xi * 2.3 + off + 19.9))) * attJag * (Math.abs(breakNoise.noise2(xi * 6 + off, v * 0.8 + 3.3)) + 0.5 * breakNoise.noise2(xi * 6.7 + off + 40.1, v * 0.8 + 8.9)) +
+    0.05 * attFine * breakNoise.noise2(xi * 17 + off + 80.7, v * 1.6 + 5.7);
   for (let j = 0; j < M; j++) {
     const xi = sec.lateral(j);
-    delta0[j] = Math.min(dMax, brk * (0.18 * (1 + breakNoise.fbm1(xi * 1.7 + 11.1, 2)) + slant0 * (1 + xi)));
-    delta1[j] = Math.min(dMax, brk * (0.18 * (1 + breakNoise.fbm1(xi * 1.7 + 47.3, 2)) + slant1 * (1 - xi)));
+    const v = sec.through(j);
+    const sh0 = shear * (0.7 + 0.6 * breakNoise.noise1(xi * 2.1 + 301.7)) * (slant0 > 0 ? v : 1 - v);
+    const sh1 = shear * (0.7 + 0.6 * breakNoise.noise1(xi * 2.1 + 377.9)) * (slant1 > 0 ? v : 1 - v);
+    delta0[j] = Math.min(dMax, brk * (0.18 * (1 + breakNoise.fbm1(xi * 1.7 + 11.1, 2)) + slant0 * (1 + xi) + jag(xi, v, 11.1)) + sh0);
+    delta1[j] = Math.min(dMax, brk * (0.18 * (1 + breakNoise.fbm1(xi * 1.7 + 47.3, 2)) + slant1 * (1 - xi) + jag(xi, v, 147.3)) + sh1);
     delta0[j] = Math.max(0, delta0[j]);
     delta1[j] = Math.max(0, delta1[j]);
   }
+  // Striction : amincissement sur environ une épaisseur avant la rupture.
+  const neckAmp = brk > 0 ? 0.42 * p.endBreak : 0;
+  const neckLen = Math.min(0.9 * p.thickness, 0.05 * L);
 
   const pos = new Float64Array(rings * M * 3);
   const base = new Float64Array(rings * M * 3);
@@ -730,11 +975,13 @@ export function buildChipGrid(p: ChipParams, seed: number, q: QualitySettings): 
   for (let i = 0; i < rings; i++) {
     const si = (i / Ns) * L;
     const inZone = brk > 0 && (si < zone || si > L - zone);
+    const dEnd = Math.min(si, L - si);
+    const neck = neckAmp > 0 && dEnd < 7 * neckLen ? neckAmp * Math.exp(-dEnd / neckLen) : 0;
     if (!inZone) {
       sec.longi(si, true, l);
       sec.longi(si, false, lb);
       sec.edges(l, true, e);
-      sec.edges(lb, false, eb);
+      sec.smoothEdges(lb, l, e, eb);
       sampleSpine(spine, si, fr);
     }
     for (let j = 0; j < M; j++) {
@@ -743,8 +990,9 @@ export function buildChipGrid(p: ChipParams, seed: number, q: QualitySettings): 
         const s = si + delta0[j] * (1 - smoothstep(0, zone, si)) - delta1[j] * smoothstep(L - zone, L, si);
         sec.longi(s, true, l);
         sec.longi(s, false, lb);
+        l.neck = neck;
         sec.edges(l, true, e);
-        sec.edges(lb, false, eb);
+        sec.smoothEdges(lb, l, e, eb);
         sampleSpine(spine, s, fr);
         sv = s;
       }
@@ -776,6 +1024,11 @@ export function buildChipGrid(p: ChipParams, seed: number, q: QualitySettings): 
 
   const cap0 = coons(pos, 0, nW, nE, 3);
   const cap1 = coons(pos, Ns * M * 3, nW, nE, 3);
+  if (brk > 0) {
+    // Grain de rupture : l'intérieur des faces de cassure est grenu, pas lisse.
+    roughenCap(cap0, capRing(pos, 0, M), nW, nE, breakNoise, 0.3 * p.endBreak * p.thickness, hwRes, 0);
+    roughenCap(cap1, capRing(pos, Ns * M * 3, M), nW, nE, breakNoise, 0.3 * p.endBreak * p.thickness, hwRes, 61.3);
+  }
   const capSec0 = coons(sec0, 0, nW, nE, 2);
   const capSec1 = coons(sec1, 0, nW, nE, 2);
 

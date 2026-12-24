@@ -86,6 +86,20 @@ export function gridToMesh(grid: ChipGrid): ChipMesh {
   // --- Coordonnée U : longueur le long de la ligne médiane de chaque îlot (géométrie de base),
   // commune à tous les sommets d'un même anneau. Mesurer chaque colonne séparément cumulerait
   // l'écart entre bord intérieur et bord extérieur des virages et cisaillerait la texture.
+  // La composante dans la largeur est retirée : un bord déchiqueté avance et recule sans
+  // allonger la face.
+  const dirW = new Float64Array(rings * 3);
+  for (let i = 0; i < rings; i++) {
+    const a = i * M * 3;
+    const b = (i * M + nW) * 3;
+    const x = base[b] - base[a];
+    const y = base[b + 1] - base[a + 1];
+    const z = base[b + 2] - base[a + 2];
+    const l = len3(x, y, z) || 1;
+    dirW[i * 3] = x / l;
+    dirW[i * 3 + 1] = y / l;
+    dirW[i * 3 + 2] = z / l;
+  }
   let uMax = 0;
   const islandU = islands.map((isl) => {
     const u = new Float64Array(rings);
@@ -95,7 +109,12 @@ export function gridToMesh(grid: ChipGrid): ChipMesh {
         const j = (isl.j0 + c) % M;
         const a = ((i - 1) * M + j) * 3;
         const b = (i * M + j) * 3;
-        step += len3(base[b] - base[a], base[b + 1] - base[a + 1], base[b + 2] - base[a + 2]);
+        const dx = base[b] - base[a];
+        const dy = base[b + 1] - base[a + 1];
+        const dz = base[b + 2] - base[a + 2];
+        const o = i * 3;
+        const w = dx * dirW[o] + dy * dirW[o + 1] + dz * dirW[o + 2];
+        step += Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - w * w));
       }
       u[i] = u[i - 1] + step / (isl.n + 1);
     }
@@ -103,7 +122,8 @@ export function gridToMesh(grid: ChipGrid): ChipMesh {
     return u;
   });
 
-  // Longueur de périmètre de chaque îlot, par anneau
+  // Longueur de périmètre de chaque îlot, par anneau. L'origine est la colonne centrale des faces,
+  // fixe dans la matière : une entaille d'un seul côté ne décale pas la texture de l'autre.
   const islandV = islands.map((isl) => {
     const v = new Float64Array(rings * (isl.n + 1));
     let half = 0;
@@ -118,8 +138,9 @@ export function gridToMesh(grid: ChipGrid): ChipMesh {
         acc += len3(base[b] - base[a], base[b + 1] - base[a + 1], base[b + 2] - base[a + 2]);
         v[i * (isl.n + 1) + c] = acc;
       }
-      for (let c = 0; c <= isl.n; c++) v[i * (isl.n + 1) + c] -= acc / 2;
-      half = Math.max(half, acc / 2);
+      const mid = isl.n === nW && nW % 2 === 0 ? v[i * (isl.n + 1) + nW / 2] : acc / 2;
+      for (let c = 0; c <= isl.n; c++) v[i * (isl.n + 1) + c] -= mid;
+      half = Math.max(half, mid, acc - mid);
     }
     return { v, half: Math.max(half, 1e-6) };
   });

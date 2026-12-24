@@ -76,8 +76,13 @@ Chaque copeau est un **solide fermé et étanche** obtenu par balayage d'une sec
   le même modèle produit spirales, hélices coniques, rubans, arcs liés et pelotes enchevêtrées.
 - **Section** : 4 zones nommées — `face_coupe` (convexe, frottée sur l'outil), `face_libre` (concave, lamellaire), deux `flancs` —
   avec trapèze, cambrure en arc ou en V, amincissement des bords, arrondi d'arête, bavures et craquelures.
-- **Micro-reliefs** : lamelles de cisaillement, stries de l'outil, ondulation, segmentation en dents de scie, bruit de surface.
-- **Extrémités** (`extremites`) : faces de rupture irrégulières fermées par des carreaux de Coons.
+- **Bords déchirés** : beaucoup de petites amorces et quelques déchirures franches, dissymétriques et groupées ; lèvres
+  étirées, amincies et soulevées ; languettes au bout des lamelles. Une entaille reste au bord, elle ne déforme pas la largeur.
+- **Micro-reliefs** : lamelles de cisaillement (bourrelets de hauteur et de tracé irréguliers, séparés par des sillons vifs,
+  moins hautes là où le copeau est mince) sur la face libre ; face de coupe laminée, avec des stries continues dans le sens
+  de l'écoulement ; ondulation, segmentation en dents de scie, bruit de surface.
+- **Extrémités** (`extremites`) : ruptures ductiles (contour déchiqueté, plan de cisaillement incliné, striction, surface
+  grenue) fermées par des carreaux de Coons.
 - **Éviter les auto-intersections** (option, active par défaut) : aucune portion du copeau ne traverse une autre, y compris
   dans les pelotes enchevêtrées.
   1. *Pendant la croissance*, la pointe anticipe sa trajectoire et glisse sur les portions déjà formées ; pour les hélices,

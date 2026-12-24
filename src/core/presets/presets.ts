@@ -55,11 +55,11 @@ export const MATERIALS: MaterialPreset[] = [
     description: 'Acier de décolletage : lamelles régulières, bords légèrement dentelés.',
     apply: (p) =>
       Object.assign(p, {
-        width: 1.2, thickness: 0.12, taper: 0.1, camber: 0.04, camberShape: 0.3, edgeThinning: 0.3,
-        edgeRoundness: 0.35, burr: 5, burrSide: 'B', crackDensity: 2, crackDepth: 0.05, crackIrregularity: 0.6, crackSide: 'B',
-        lamellaFreq: 10, lamellaAmp: 3, lamellaIrregularity: 0.5, striationFreq: 8, striationAmp: 0.8,
+        width: 1.2, thickness: 0.12, taper: 0.1, camber: 0.04, camberShape: 0.3, edgeThinning: 0.5,
+        edgeRoundness: 0.35, burr: 5, burrSide: 'B', crackDensity: 4, crackDepth: 0.07, crackIrregularity: 0.85, crackSide: 'deux',
+        lamellaFreq: 14, lamellaAmp: 8, lamellaIrregularity: 0.75, striationFreq: 10, striationAmp: 0.8,
         wavinessFreq: 0.3, wavinessAmp: 8, segmentFreq: 0, segmentDepth: 0, segmentSharpness: 0.6,
-        macroNoise: 0.25, macroNoiseScale: 6, microNoise: 1.2, microNoiseScale: 0.12, thicknessNoise: 0.06,
+        macroNoise: 0.25, macroNoiseScale: 6, microNoise: 1.4, microNoiseScale: 0.09, thicknessNoise: 0.1,
         temperChart: 'fer', temperLevel: 0,
       } satisfies Partial<ChipParams>),
   },
@@ -301,6 +301,10 @@ export const FORMS: FormPreset[] = [
       form(p, { length: 6, radius: 40, twist: 8, widthStart: 0.3, widthEnd: 0.45, thicknessStart: 0.5, thicknessEnd: 0.6, endBreak: 0.8 });
       p.width *= 0.35;
       p.thickness *= 0.8;
+      // Bords et lamelles à l'échelle de l'aiguille.
+      p.lamellaAmp *= 0.6;
+      p.crackDepth *= 0.35;
+      p.burr *= 0.35;
     },
   },
 ];

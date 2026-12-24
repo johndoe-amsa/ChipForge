@@ -178,9 +178,9 @@ export const PARAM_DEFS: ParamDef[] = [
       { value: 'deux', label: 'Les deux' },
     ],
   },
-  num('crackDensity', 'Craquelures latérales', 'bords', '/mm', [0, 20, 0.1], [0, 100], 'Nombre de fissures en V par mm le long du bord (bords dentelés).', {}),
-  num('crackDepth', 'Profondeur des craquelures', 'bords', 'mm', [0, 1, 0.005], [0, 10], 'Pénétration maximale des fissures vers le centre.', {}),
-  num('crackIrregularity', 'Irrégularité des craquelures', 'bords', undefined, [0, 1, 0.01], [0, 1], 'Variabilité de l’espacement et de la profondeur.', {}),
+  num('crackDensity', 'Craquelures latérales', 'bords', '/mm', [0, 20, 0.1], [0, 100], 'Nombre moyen de déchirures par mm le long du bord (bords dentelés).', {}),
+  num('crackDepth', 'Profondeur des craquelures', 'bords', 'mm', [0, 1, 0.005], [0, 10], 'Taille des déchirures : les plus franches atteignent cette profondeur, la plupart sont plus petites.', {}),
+  num('crackIrregularity', 'Irrégularité des craquelures', 'bords', undefined, [0, 1, 0.01], [0, 1], 'Dispersion de l’espacement, de la profondeur et de la forme des déchirures. 0 = dents régulières.', {}),
   {
     kind: 'select',
     key: 'crackSide',
