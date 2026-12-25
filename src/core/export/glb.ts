@@ -37,6 +37,95 @@ const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) 
 
 type Json = Record<string, unknown>;
 
+/** Un groupe de faces d'un modèle, prêt à écrire. */
+export interface GlbPrimitive {
+  group: string;
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  /** Couleurs de revenu (linéaires), ou null. */
+  colors: Float32Array | null;
+  indices: Uint16Array | Uint32Array;
+  min: number[];
+  max: number[];
+}
+
+function boundsOf(p: Float32Array): { min: number[]; max: number[] } {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.length; i++) {
+    const c = i % 3;
+    if (p[i] < min[c]) min[c] = p[i];
+    if (p[i] > max[c]) max[c] = p[i];
+  }
+  return { min, max };
+}
+
+/**
+ * Tableaux glTF d'un modèle de copeau. `shift` (rang du modèle) décale ses UV à l'échelle réelle : la
+ * répétition des textures ne se voit pas d'un modèle à l'autre.
+ */
+export function encodeGlbModel(m: ChipMesh, opt: Pick<GlbOptions, 'unit' | 'uvMode' | 'uvScaleMM'>, shift: number): GlbPrimitive[] {
+  const scale = opt.unit === 'm' ? 0.001 : 1;
+  const real = opt.uvMode === 'reel';
+  const uv = real ? m.uvMM : m.uv01;
+  const us = real ? 1 / Math.max(1e-6, opt.uvScaleMM) : 1;
+  const du = real ? (shift * 0.7548776662) % 1 : 0;
+  const dv = real ? (shift * 0.5698402909) % 1 : 0;
+  const out: GlbPrimitive[] = [];
+  for (let g = 0; g < GROUP_NAMES.length; g++) {
+    const start = m.groups[g * 2] * 4;
+    const end = start + m.groups[g * 2 + 1] * 4;
+    if (end === start) continue;
+    // Les sommets de rendu d'un groupe se suivent : une plage par groupe.
+    let lo = Infinity;
+    let hi = -1;
+    for (let i = start; i < end; i++) {
+      if (m.quads[i] < lo) lo = m.quads[i];
+      if (m.quads[i] > hi) hi = m.quads[i];
+    }
+    const n = hi - lo + 1;
+    const positions = new Float32Array(n * 3);
+    const normals = new Float32Array(n * 3);
+    const uvs = new Float32Array(n * 2);
+    const colors = m.colors ? new Float32Array(n * 3) : null;
+    for (let v = 0; v < n; v++) {
+      const p = m.vPos[lo + v] * 3;
+      const q = m.vNrm[lo + v] * 3;
+      const l = Math.hypot(m.normals[q], m.normals[q + 1], m.normals[q + 2]);
+      for (let c = 0; c < 3; c++) {
+        positions[v * 3 + c] = m.positions[p + c] * scale;
+        normals[v * 3 + c] = l > 1e-9 ? m.normals[q + c] / l : c === 1 ? 1 : 0;
+        if (colors) colors[v * 3 + c] = linear(m.colors![p + c]);
+      }
+      uvs[v * 2] = uv[(lo + v) * 2] * us + du;
+      // glTF : origine des UV en haut à gauche.
+      uvs[v * 2 + 1] = 1 - (uv[(lo + v) * 2 + 1] * us + dv);
+    }
+    const count = ((end - start) / 4) * 6;
+    const indices = n <= 65535 ? new Uint16Array(count) : new Uint32Array(count);
+    const d2 = (a: number, b: number) =>
+      (positions[a * 3] - positions[b * 3]) ** 2 + (positions[a * 3 + 1] - positions[b * 3 + 1]) ** 2 + (positions[a * 3 + 2] - positions[b * 3 + 2]) ** 2;
+    let o = 0;
+    for (let i = start; i < end; i += 4) {
+      const a = m.quads[i] - lo;
+      const b = m.quads[i + 1] - lo;
+      const c = m.quads[i + 2] - lo;
+      const d = m.quads[i + 3] - lo;
+      // Coupe selon la diagonale la plus courte : les reliefs restent nets.
+      const ac = d2(a, c) <= d2(b, d);
+      indices[o++] = a;
+      indices[o++] = b;
+      indices[o++] = ac ? c : d;
+      indices[o++] = ac ? a : b;
+      indices[o++] = c;
+      indices[o++] = d;
+    }
+    out.push({ group: GROUP_NAMES[g], positions, normals, uvs, colors, indices, ...boundsOf(positions) });
+  }
+  return out;
+}
+
 export class GlbWriter {
   private readonly parts: Uint8Array[] = [];
   private size = 0;
@@ -66,26 +155,13 @@ export class GlbWriter {
     return this.views.length - 1;
   }
 
-  private vec(data: Float32Array, dim: 2 | 3, bounds = false): number {
-    const a: Json = { bufferView: this.view(data, ARRAY), componentType: FLOAT, count: data.length / dim, type: `VEC${dim}` };
-    if (bounds) {
-      const min = [Infinity, Infinity, Infinity];
-      const max = [-Infinity, -Infinity, -Infinity];
-      for (let i = 0; i < data.length; i++) {
-        const c = i % 3;
-        if (data[i] < min[c]) min[c] = data[i];
-        if (data[i] > max[c]) max[c] = data[i];
-      }
-      a.min = min;
-      a.max = max;
-    }
-    this.accessors.push(a);
+  private vec(data: Float32Array, dim: 2 | 3, box?: { min: number[]; max: number[] }): number {
+    this.accessors.push({ bufferView: this.view(data, ARRAY), componentType: FLOAT, count: data.length / dim, type: `VEC${dim}`, ...(box ? { min: box.min, max: box.max } : {}) });
     return this.accessors.length - 1;
   }
 
-  private indices(data: Uint32Array, vertices: number): number {
-    const small = vertices <= 65535;
-    this.accessors.push({ bufferView: this.view(small ? Uint16Array.from(data) : data, ELEMENT), componentType: small ? U16 : U32, count: data.length, type: 'SCALAR' });
+  private indices(data: Uint16Array | Uint32Array): number {
+    this.accessors.push({ bufferView: this.view(data, ELEMENT), componentType: data instanceof Uint16Array ? U16 : U32, count: data.length, type: 'SCALAR' });
     return this.accessors.length - 1;
   }
 
@@ -124,63 +200,16 @@ export class GlbWriter {
 
   /** Écrit un modèle de copeau et place ses copies. */
   addModel(name: string, m: ChipMesh, instances: GlbInstance[]): void {
-    const { opt, scale } = this;
-    const uv = opt.uvMode === 'reel' ? m.uvMM : m.uv01;
-    const us = opt.uvMode === 'reel' ? 1 / Math.max(1e-6, opt.uvScaleMM) : 1;
-    // Décalage propre à chaque modèle : la répétition des textures ne se voit pas.
-    const k = opt.uvMode === 'reel' && this.maps.size ? this.meshes.length : 0;
-    const du = (k * 0.7548776662) % 1;
-    const dv = (k * 0.5698402909) % 1;
-    const primitives: Json[] = [];
-    for (let g = 0; g < GROUP_NAMES.length; g++) {
-      const start = m.groups[g * 2] * 4;
-      const end = start + m.groups[g * 2 + 1] * 4;
-      if (end === start) continue;
-      // Les sommets de rendu d'un groupe se suivent : une plage par groupe.
-      let lo = Infinity;
-      let hi = -1;
-      for (let i = start; i < end; i++) {
-        if (m.quads[i] < lo) lo = m.quads[i];
-        if (m.quads[i] > hi) hi = m.quads[i];
-      }
-      const n = hi - lo + 1;
-      const pos = new Float32Array(n * 3);
-      const nrm = new Float32Array(n * 3);
-      const tex = new Float32Array(n * 2);
-      const col = m.colors ? new Float32Array(n * 3) : null;
-      for (let v = 0; v < n; v++) {
-        const p = m.vPos[lo + v] * 3;
-        const q = m.vNrm[lo + v] * 3;
-        const nx = m.normals[q];
-        const ny = m.normals[q + 1];
-        const nz = m.normals[q + 2];
-        const l = Math.hypot(nx, ny, nz);
-        for (let c = 0; c < 3; c++) {
-          pos[v * 3 + c] = m.positions[p + c] * scale;
-          nrm[v * 3 + c] = l > 1e-9 ? m.normals[q + c] / l : c === 1 ? 1 : 0;
-          if (col) col[v * 3 + c] = linear(m.colors![p + c]);
-        }
-        tex[v * 2] = uv[(lo + v) * 2] * us + du;
-        // glTF : origine des UV en haut à gauche.
-        tex[v * 2 + 1] = 1 - (uv[(lo + v) * 2 + 1] * us + dv);
-      }
-      const idx = new Uint32Array(((end - start) / 4) * 6);
-      const d2 = (a: number, b: number) => (pos[a * 3] - pos[b * 3]) ** 2 + (pos[a * 3 + 1] - pos[b * 3 + 1]) ** 2 + (pos[a * 3 + 2] - pos[b * 3 + 2]) ** 2;
-      let o = 0;
-      for (let i = start; i < end; i += 4) {
-        const a = m.quads[i] - lo;
-        const b = m.quads[i + 1] - lo;
-        const c = m.quads[i + 2] - lo;
-        const d = m.quads[i + 3] - lo;
-        // Coupe selon la diagonale la plus courte : les reliefs restent nets.
-        if (d2(a, c) <= d2(b, d)) idx.set([a, b, c, a, c, d], o);
-        else idx.set([a, b, d, b, c, d], o);
-        o += 6;
-      }
-      const attributes: Json = { POSITION: this.vec(pos, 3, true), NORMAL: this.vec(nrm, 3), TEXCOORD_0: this.vec(tex, 2) };
-      if (col) attributes.COLOR_0 = this.vec(col, 3);
-      primitives.push({ attributes, indices: this.indices(idx, n), material: this.material(GROUP_NAMES[g], !!col) });
-    }
+    this.addEncoded(name, encodeGlbModel(m, this.opt, this.maps.size ? this.meshes.length : 0), instances);
+  }
+
+  /** Ajoute un modèle déjà encodé (par un autre worker) et place ses copies. */
+  addEncoded(name: string, model: GlbPrimitive[], instances: GlbInstance[]): void {
+    const primitives = model.map((p) => {
+      const attributes: Json = { POSITION: this.vec(p.positions, 3, p), NORMAL: this.vec(p.normals, 3), TEXCOORD_0: this.vec(p.uvs, 2) };
+      if (p.colors) attributes.COLOR_0 = this.vec(p.colors, 3);
+      return { attributes, indices: this.indices(p.indices), material: this.material(p.group, !!p.colors) };
+    });
     this.meshes.push({ name, primitives });
     for (const inst of instances) this.place(inst, this.meshes.length - 1);
   }
@@ -207,8 +236,9 @@ export class GlbWriter {
       }
     }
     this.materials.push({ name, pbrMetallicRoughness: { baseColorFactor: [0.45, 0.47, 0.5, 1], metallicFactor: 1, roughnessFactor: 0.45 } });
-    const attributes = { POSITION: this.vec(Float32Array.from(pos), 3, true), NORMAL: this.vec(Float32Array.from(nrm), 3) };
-    this.meshes.push({ name, primitives: [{ attributes, indices: this.indices(Uint32Array.from(idx), pos.length / 3), material: this.materials.length - 1 }] });
+    const positions = Float32Array.from(pos);
+    const attributes = { POSITION: this.vec(positions, 3, boundsOf(positions)), NORMAL: this.vec(Float32Array.from(nrm), 3) };
+    this.meshes.push({ name, primitives: [{ attributes, indices: this.indices(Uint16Array.from(idx)), material: this.materials.length - 1 }] });
     this.nodes.push({ name, mesh: this.meshes.length - 1 });
   }
 

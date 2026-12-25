@@ -117,14 +117,13 @@ micro-reliefs. Un nombre de modèles égal au nombre de copeaux redonne un tas s
 - *Rapide* (défaut) : au-delà de 120 copeaux, les pavés de collision de chaque copeau sont regroupés par 2 (jusqu'à 400)
   puis par 3 (enveloppe un peu plus large, contacts beaucoup moins nombreux) ; le tas est jugé immobile quand 98 % des
   copeaux le sont et qu'aucun n'est plus en chute ; la pyramide est démoulée vite, avec un fort amortissement.
-- *Précise* : pavés d'origine quel que soit le lot, plus d'itérations du solveur, attente de l'immobilité de tous les
-  copeaux, tassement plus long et non amorti de la pyramide.
+- *Précise* : pavés d'origine quel que soit le lot, plus d'itérations du solveur, détection continue des collisions
+  même sans parois, attente de l'immobilité de tous les copeaux, tassement plus long et non amorti de la pyramide.
 
 Dans les deux cas, la simulation ne s'arrête jamais tant qu'un copeau tombe encore : les durées des étapes (chute,
 remplissage de la trémie, tassement, démoulage) sont des prévisions, prolongées automatiquement pour un grand lot dont
-la colonne de chute est haute, jusqu'à 3 fois la durée prévue. La physique garde environ deux tiers du temps de calcul
-même si l'affichage du tas est lent.
-
+la colonne de chute est haute, jusqu'à 3 fois la durée prévue. La physique tourne dans son propre worker : l'interface
+reste fluide pendant la chute, et un affichage lent ne la retarde pas.
 
 Les copeaux tombent en monticule sur la grille ou, avec *Réceptacle : Dans un bac*, dans un bac rectangulaire ouvert
 (fond + 4 parois). Ses dimensions intérieures sont automatiques (taille et nombre de copeaux) ou saisies en mm.
@@ -143,6 +142,10 @@ puis le moule est retiré et les bords s'affaissent un peu. La taille de la pyra
 | GLB | rendu dans Blender ou KeyShot | modèles écrits une fois, budget de détail réparti entre eux seuls |
 | OBJ | retoucher la géométrie (quads) | chaque copeau est recopié : budget partagé entre tous, micro-reliefs lissés |
 | STEP | CAO, KeyShot | modèles écrits une fois, copies placées dans l'assemblage |
+
+Les exports sont calculés en parallèle, sur un worker par cœur (8 au plus, dont un laissé à l'aperçu) : un modèle, une part
+d'OBJ ou une texture par tâche. Le fichier obtenu ne dépend pas du nombre de cœurs. Les textures du dernier export sont
+réutilisées tant que la matière et la surface ne changent pas.
 
 La fenêtre d'export annonce la taille prévue du fichier (GLB, OBJ) et prévient quand la résolution ne peut pas porter tous
 les micro-reliefs. Quand le budget de sommets est trop court, la section cède d'abord des segments, puis le nombre
@@ -223,7 +226,7 @@ Le site est 100 % statique : pas de serveur, pas de variable d'environnement, pa
 | En-têtes HTTP stricts | `vercel.json` (source unique : `security/headers.json`, cohérence vérifiée par les tests) : CSP `default-src 'none'`, scripts `'self'` uniquement (+ `'wasm-unsafe-eval'` pour le moteur physique), aucun `unsafe-inline` ni `unsafe-eval`, `frame-ancestors 'none'`, HSTS, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` (caméra, micro, géolocalisation… désactivés), COOP/COEP/CORP. Une balise CSP `<meta>` est aussi injectée au build. |
 | Code défensif | Aucun `innerHTML`, `eval`, `new Function` ni script inline (vérifié par les tests). Le DOM est construit avec `textContent` uniquement. |
 | Import de presets | JSON limité à 256 Ko. Seules les clés connues sont lues (protection contre la pollution de prototype), les valeurs sont bornées et les identifiants vérifiés contre les listes internes. Rien n'est exécuté. |
-| Dépendances | 3 bibliothèques d'exécution (`three`, `fflate`, `@dimforge/rapier3d-compat`), versions **figées** + `package-lock.json`. `.npmrc` : `ignore-scripts=true` (aucun script d'installation tiers exécuté). `npm audit` : 0 vulnérabilité. |
+| Dépendances | 3 bibliothèques d'exécution (`three`, `fflate`, `@dimforge/rapier3d-simd-compat`), versions **figées** + `package-lock.json`. `.npmrc` : `ignore-scripts=true` (aucun script d'installation tiers exécuté). `npm audit` : 0 vulnérabilité. |
 | CI | `.github/workflows/ci.yml` : audit, typage, tests, build et contrôle du bundle, à chaque push. Droits en lecture seule, actions GitHub figées par SHA de commit. `.github/dependabot.yml` : pas de montée de version automatique (versions figées) ; activer « Dependabot security updates » dans *Settings → Code security* pour recevoir les correctifs de sécurité. |
 | Fichiers générés | OBJ, MTL et STEP sont du texte pur ; GLB et images ne contiennent que la géométrie et les matériaux. Les noms de fichiers sont assainis. Les téléchargements se font en local (Blob), sans réseau. |
 
@@ -237,7 +240,8 @@ npm run build     # typage + build + contrôle de sécurité du bundle
 npm run preview   # sert dist/ avec les mêmes en-têtes de sécurité que la production
 ```
 
-Prérequis : Node.js ≥ 20.
+Prérequis : Node.js ≥ 20. Dans le navigateur, la chute physique demande WebAssembly SIMD (toutes les versions récentes de
+Chrome, Edge, Firefox et Safari) ; sans lui, le tas est simplement dispersé, avec un avertissement.
 
 ### Architecture
 
@@ -256,13 +260,18 @@ src/
     geometry/mesh.ts    maillage quad : îlots UV, normales, groupes
     presets/presets.ts  ISO 3685, matières, procédés, raccourcis, variation globale autour du preset
     random.ts           aléatoire : variation globale / ciblée, plages par paramètre, validation à l'import
-    export/obj.ts       OBJ/MTL en flux
+    export/obj.ts       OBJ/MTL en flux, d'une traite ou par parts
+    export/zip.ts       archive ZIP faite de blocs compressés séparément (ZIP64 au-delà de 4 Go)
     export/textures.ts  textures calculées de relief et de rugosité
     export/exr.ts       écriture OpenEXR (textures de l'OBJ)
     export/png.ts       écriture PNG 8 et 16 bits (textures du GLB)
     export/glb.ts       GLB (glTF 2.0) à modèles partagés
     export/step.ts      STEP AP214 B-Rep NURBS en flux
-  worker/               génération et export hors du thread d'interface
+  worker/               tous les calculs lourds, hors du thread d'interface
+    client.ts           accès de l'interface : maillages, export, chute physique
+    pool.ts             workers de calcul : priorités, abandon des demandes périmées
+    tasks.ts            tâches (maillage, texture, modèle GLB, part d'OBJ, STEP), sans état
+    exporter.ts         découpage d'un export en tâches, puis assemblage du fichier
   physics/pile.ts       chute physique (Rapier, chargé à la demande)
   viewer/               Three.js : MatCaps procéduraux, grille, filaire, damier UV
   ui/                   interface : shell.ts (barres, volet, vue, clavier), panels/ (Preset, paramètres, Tas),

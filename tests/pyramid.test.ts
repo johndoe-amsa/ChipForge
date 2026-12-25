@@ -37,7 +37,6 @@ describe('tas en pyramide : géométrie', () => {
 });
 
 describe('tas en pyramide : chute physique', () => {
-  (globalThis as { requestAnimationFrame?: (f: () => void) => unknown }).requestAnimationFrame ??= (f) => setTimeout(f, 0);
   const base = composePreset(DEFAULT_SELECTION);
   const meshes = Array.from({ length: 40 }, (_, i) =>
     gridToMesh(buildChipGrid(sanitizeParams(varyParams(base, 1, i, 0.5)), hashSeed(1, i), { ...PREVIEW_QUALITY, maxVertices: 3000 })),

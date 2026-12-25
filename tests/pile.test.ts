@@ -6,8 +6,6 @@ import { DEFAULT_SELECTION, composePreset, varyParams } from '../src/core/preset
 import { hashSeed } from '../src/core/rng';
 import { simulatePile, type PileEnd } from '../src/physics/pile';
 
-(globalThis as { requestAnimationFrame?: (f: () => void) => unknown }).requestAnimationFrame ??= (f) => setTimeout(f, 0);
-
 describe('chute physique : la simulation ne s’arrête pas avant que tout soit tombé', () => {
   const base = composePreset(DEFAULT_SELECTION);
   const meshes = Array.from({ length: 300 }, (_, i) =>

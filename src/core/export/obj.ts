@@ -24,6 +24,14 @@ export interface ExportItem {
   transform: RigidTransform;
 }
 
+/** Point de départ d'une part d'OBJ : éléments et copeaux déjà écrits dans les parts précédentes. */
+export interface ObjOffsets {
+  positions: number;
+  uvs: number;
+  normals: number;
+  chips: number;
+}
+
 /** Accumulateur de texte encodé en UTF-8, vidé par blocs vers un puits (export en flux). */
 export class TextSink {
   private buf: string[] = [];
@@ -83,6 +91,8 @@ function fmt(v: number, digits: number): string {
 /**
  * Écrit un OBJ en flux (quads, UV, normales lisses, un objet par copeau, groupes de faces nommés).
  * Chaque copeau est sérialisé puis libéré : la mémoire reste bornée même pour un gros tas.
+ * Avec `from`, écrit la suite d'un fichier (sans en-tête) : plusieurs parts produites séparément, mises
+ * bout à bout, donnent exactement le fichier écrit d'une traite.
  */
 export class ObjWriter {
   private readonly sink: TextSink;
@@ -95,20 +105,23 @@ export class ObjWriter {
   /** Matériaux de teinte de revenu utilisés (à écrire dans le MTL). */
   readonly temperMaterials = new Map<string, TemperMaterial>();
 
-  constructor(private readonly opt: ObjOptions, out: (chunk: Uint8Array) => void) {
+  constructor(private readonly opt: ObjOptions, out: (chunk: Uint8Array) => void, from?: ObjOffsets) {
     this.sink = new TextSink(out);
     this.scale = opt.unit === 'm' ? 0.001 : 1;
     this.pd = opt.unit === 'm' ? 8 : 5;
+    if (from) {
+      this.vBase += from.positions;
+      this.tBase += from.uvs;
+      this.nBase += from.normals;
+      this.count = from.chips;
+      return;
+    }
     const sink = this.sink;
     sink.push(`# ChipForge — géométrie de copeaux d'usinage\n`);
     sink.push(`# Unité : ${opt.unit === 'm' ? 'mètre' : 'millimètre'} ; axe vertical : +Y ; UV : ${opt.uvMode === 'reel' ? `échelle réelle (1 unité UV = ${opt.uvScaleMM} mm)` : 'normalisées 0–1 par copeau'}\n`);
     sink.push(`# Groupes : ${GROUP_NAMES.join(', ')}\n`);
     sink.push(`# Couleurs de revenu éventuelles : blocs #MRGB (couleurs de sommets sRGB, lues par Blender ; commentaires ignorés ailleurs)\n`);
     sink.push(`mtllib ${opt.mtlName}\n`);
-  }
-
-  get bytesWritten(): number {
-    return this.sink.size;
   }
 
   add(item: ExportItem): void {

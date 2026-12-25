@@ -11,10 +11,14 @@ import { pyramidGeometry, pyramidPoint, type PyramidGeometry } from '../core/pyr
  * Pas de temps fixe et nombre de pas indépendant de l'affichage : même seed → même tas.
  */
 
+/** Ce que la physique utilise d'un copeau. */
+export type PileChip = Pick<ChipMesh, 'bounds' | 'colliders'>;
+
 /**
  * Précision de la simulation :
  * - rapide : pavés de collision regroupés pour les grands lots, tas jugé immobile quand 98 % des
- *   copeaux le sont (et qu'aucun n'est en chute), pyramide démoulée vite (fort amortissement) ;
+ *   copeaux le sont (et qu'aucun n'est en chute), pyramide démoulée vite (fort amortissement),
+ *   détection continue des collisions seulement s'il y a des parois minces à ne pas traverser ;
  * - precise : pavés d'origine quel que soit le lot, plus d'itérations du solveur, attente de
  *   l'immobilité de tous les copeaux, tassement plus long et non amorti de la pyramide.
  */
@@ -23,6 +27,8 @@ export type SimPrecision = 'rapide' | 'precise';
 interface SimProfile {
   group: (n: number) => number;
   iterations: number;
+  /** Détection continue des collisions même sans parois. */
+  ccd: boolean;
   /** Part des copeaux qui peuvent encore bouger dans un tas jugé immobile. */
   settleFraction: number;
   heapSteps: number;
@@ -34,8 +40,8 @@ interface SimProfile {
 }
 
 const SIM_PROFILES: Record<SimPrecision, SimProfile> = {
-  rapide: { group: colliderGroup, iterations: 6, settleFraction: 0.02, heapSteps: 1500, fillSteps: 1500, moldSteps: 300, freeSteps: 300, moldDamping: [2, 4] },
-  precise: { group: () => 1, iterations: 8, settleFraction: 0, heapSteps: 2400, fillSteps: 2200, moldSteps: 600, freeSteps: 600, moldDamping: [0.15, 1.4] },
+  rapide: { group: colliderGroup, iterations: 4, ccd: false, settleFraction: 0.02, heapSteps: 1500, fillSteps: 1500, moldSteps: 300, freeSteps: 300, moldDamping: [2, 4] },
+  precise: { group: () => 1, iterations: 8, ccd: true, settleFraction: 0, heapSteps: 2400, fillSteps: 2200, moldSteps: 600, freeSteps: 600, moldDamping: [0.15, 1.4] },
 };
 
 export interface PileOptions {
@@ -48,7 +54,8 @@ export interface PileOptions {
   pyramid?: number | null;
   /** Précision de la simulation (défaut : rapide). */
   precision?: SimPrecision;
-  onFrame?: (transforms: RigidTransform[], progress: number) => void;
+  /** Appelé régulièrement pendant la chute ; `read` donne les positions du moment. */
+  onFrame?: (read: () => RigidTransform[], progress: number) => void;
   /** Bilan de fin de simulation (tests, diagnostic). */
   onEnd?: (info: PileEnd) => void;
   signal?: { cancelled: boolean };
@@ -64,11 +71,11 @@ export interface PileEnd {
   airborne: number;
 }
 
-type RapierModule = typeof import('@dimforge/rapier3d-compat');
+type RapierModule = typeof import('@dimforge/rapier3d-simd-compat');
 let rapierPromise: Promise<RapierModule> | null = null;
 
 async function loadRapier(): Promise<RapierModule> {
-  rapierPromise ??= import('@dimforge/rapier3d-compat').then(async (m) => {
+  rapierPromise ??= import('@dimforge/rapier3d-simd-compat').then(async (m) => {
     const R = (m as unknown as { default?: RapierModule }).default ?? m;
     await R.init();
     return R;
@@ -76,7 +83,7 @@ async function loadRapier(): Promise<RapierModule> {
   return rapierPromise;
 }
 
-export function chipRadius(m: ChipMesh): number {
+export function chipRadius(m: PileChip): number {
   const b = m.bounds;
   let r = 0;
   for (const x of [b[0], b[3]]) for (const y of [b[1], b[4]]) for (const z of [b[2], b[5]]) r = Math.max(r, Math.hypot(x, y, z));
@@ -84,13 +91,13 @@ export function chipRadius(m: ChipMesh): number {
 }
 
 /** Volume de la boîte englobante d'un copeau (mm³). */
-export function boxVolume(m: ChipMesh): number {
+export function boxVolume(m: PileChip): number {
   const b = m.bounds;
   return Math.max(0, b[3] - b[0]) * Math.max(0, b[4] - b[1]) * Math.max(0, b[5] - b[2]);
 }
 
 /** Pyramide d'un tas moulé en pyramide (pente en degrés), dimensionnée selon le volume des copeaux. */
-export function pilePyramid(meshes: ChipMesh[], slope: number): PyramidGeometry {
+export function pilePyramid(meshes: PileChip[], slope: number): PyramidGeometry {
   return pyramidGeometry(meshes.map(boxVolume), slope);
 }
 
@@ -114,7 +121,7 @@ function dropPoint(rng: Rng, R: number, bin: BinGeometry | null | undefined, r: 
 }
 
 /** Dispersion sans physique : copeaux posés à plat, orientations aléatoires autour de Y. */
-export function scatterPile(meshes: ChipMesh[], seed: number, spread: number, bin?: BinGeometry | null, pyramid?: number | null): RigidTransform[] {
+export function scatterPile(meshes: PileChip[], seed: number, spread: number, bin?: BinGeometry | null, pyramid?: number | null): RigidTransform[] {
   const rng = new Rng(hashSeed(seed, 'scatter'));
   const radii = meshes.map(chipRadius);
   if (pyramid && !bin) {
@@ -132,7 +139,7 @@ export function scatterPile(meshes: ChipMesh[], seed: number, spread: number, bi
   });
 }
 
-export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promise<RigidTransform[]> {
+export async function simulatePile(meshes: PileChip[], opt: PileOptions): Promise<RigidTransform[]> {
   const R = await loadRapier();
   const rng = new Rng(hashSeed(opt.seed, 'pile'));
   const n = meshes.length;
@@ -148,8 +155,9 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
   world.integrationParameters.dt = 1 / 120;
   world.integrationParameters.numSolverIterations = prof.iterations;
 
-  const ground = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0));
-  world.createCollider(R.ColliderDesc.cuboid(500, 0.5, 500).setFriction(0.8), ground);
+  // Sol épais : même tombé de très haut, un copeau ne peut pas le traverser en un pas.
+  const ground = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -5, 0));
+  world.createCollider(R.ColliderDesc.cuboid(500, 5, 500).setFriction(0.8), ground);
   if (opt.bin) {
     // Parois du bac (le fond est le sol). Épaisseur portée à 0,1 unité au moins pour la
     // stabilité du solveur, sans déplacer la face intérieure.
@@ -172,7 +180,8 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
   // Zone de chute étroite par défaut : les copeaux s'empilent en monticule.
   const spreadN = opt.spread > 0 ? opt.spread * k : Math.max(0.8, meanR * k * Math.sqrt(n) * 0.38);
   const binN = opt.bin ? { ...opt.bin, length: opt.bin.length * k, width: opt.bin.width * k } : null;
-  const placed: { x: number; y: number; z: number; r: number }[] = [];
+  const column = new DropColumn();
+  const ccd = prof.ccd || !!opt.bin || !!opt.pyramid;
   // Grands lots en simulation rapide : pavés de collision regroupés (le coût d'un pas croît avec
   // le nombre de contacts).
   const group = prof.group(n);
@@ -186,14 +195,10 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
   // Colonne de chute au-dessus de la trémie, dans son ouverture (évasée vers le haut).
   const fillY0 = pyr ? 1.1 * pyr.height * k : 0;
   const fillR = pyr ? Math.max(0.3, 0.85 * pyr.half * k) : 0;
+  const coarse = new Map<Float32Array, Float32Array>();
   const bodies = meshes.map((m, i) => {
     const r = radii[i] * k;
-    const [x, z] = dropPoint(rng, pyr ? fillR : spreadN, binN, r);
-    let y = (pyr ? fillY0 : 0) + r + 0.05;
-    for (const p of placed) {
-      if (Math.hypot(p.x - x, p.z - z) < p.r + r) y = Math.max(y, p.y + p.r + r + 0.02);
-    }
-    placed.push({ x, y, z, r });
+    const [x, y, z] = column.add(() => dropPoint(rng, pyr ? fillR : spreadN, binN, r), r, (pyr ? fillY0 : 0) + 0.05);
     const [qx, qy, qz, qw] = rng.quaternion();
     const body = world.createRigidBody(
       R.RigidBodyDesc.dynamic()
@@ -201,10 +206,11 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
         .setRotation({ x: qx, y: qy, z: qz, w: qw })
         .setLinearDamping(0.15)
         .setAngularDamping(1.4)
-        .setCcdEnabled(true)
+        .setCcdEnabled(ccd)
         .setAngvel({ x: rng.range(-0.5, 0.5), y: rng.range(-0.5, 0.5), z: rng.range(-0.5, 0.5) }),
     );
-    const col = coarsenColliders(m.colliders, group);
+    let col = coarse.get(m.colliders);
+    if (!col) coarse.set(m.colliders, (col = coarsenColliders(m.colliders, group)));
     for (let o = 0; o < col.length; o += 10) {
       const desc = R.ColliderDesc.cuboid(
         Math.max(col[o + 7] * k, minHalf),
@@ -273,23 +279,17 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
   let planned = maxSteps;
   let step = 0;
   let reason: PileEnd['reason'] = 'limite';
-  let physicsEnd = performance.now();
   let nextCheck = 180;
+  const turn = new MessageChannel();
   try {
     while (step < stepCap) {
-      // Budget de calcul adaptatif : la physique reçoit environ deux tiers du temps, même si
-      // l'affichage d'un grand tas est lent. Le résultat ne dépend que du nombre total de pas
-      // (déterministe).
+      // Calcul par tranches, pour montrer la chute et pouvoir l'interrompre. Le résultat ne dépend
+      // que du nombre total de pas, pas de la durée des tranches (déterministe).
       const t0 = performance.now();
-      const budget = Math.min(1000, Math.max(12, 2 * (t0 - physicsEnd)));
-      let steps = 0;
-      while (step < stepCap && (steps < 6 || performance.now() - t0 < budget)) {
+      do {
         world.step();
         step++;
-        steps++;
-        if (step >= nextCheck || step >= phaseEnd) break;
-      }
-      physicsEnd = performance.now();
+      } while (step < nextCheck && step < phaseEnd && step < stepCap && performance.now() - t0 < SLICE_MS);
       if (opt.signal?.cancelled) break;
       let settled = false;
       if (step >= nextCheck || step >= phaseEnd) {
@@ -323,8 +323,12 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
         reason = settled ? 'immobile' : 'limite';
         break;
       }
-      opt.onFrame?.(read(), Math.min(0.99, step / planned));
-      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      opt.onFrame?.(read, Math.min(0.99, step / planned));
+      // Laisse passer les messages en attente (interruption), sans le délai minimal d'un setTimeout.
+      await new Promise<void>((r) => {
+        turn.port1.onmessage = () => r();
+        turn.port2.postMessage(0);
+      });
     }
     if (opt.signal?.cancelled) reason = 'annule';
     if (opt.onEnd) {
@@ -347,7 +351,35 @@ export async function simulatePile(meshes: ChipMesh[], opt: PileOptions): Promis
     }
     return read();
   } finally {
+    turn.port1.close();
     world.free();
+  }
+}
+
+/** Durée d'une tranche de calcul entre deux images (ms). */
+const SLICE_MS = 30;
+
+/**
+ * Colonne de chute : copeaux (sphères englobantes) empilés sans recouvrement. Chacun prend la plus
+ * basse de quelques places tirées au hasard : la colonne est bien plus courte, donc la chute aussi.
+ */
+class DropColumn {
+  private readonly placed: { x: number; y: number; z: number; r: number }[] = [];
+
+  add(draw: () => [number, number], r: number, floor: number): [number, number, number] {
+    let best: [number, number, number] = [0, Infinity, 0];
+    for (let i = 0; i < 8; i++) {
+      const [x, z] = draw();
+      let y = floor + r;
+      for (const p of this.placed) {
+        const reach = p.r + r + 0.02;
+        const d2 = (p.x - x) ** 2 + (p.z - z) ** 2;
+        if (d2 < reach * reach) y = Math.max(y, p.y + Math.sqrt(reach * reach - d2));
+      }
+      if (y < best[1]) best = [x, y, z];
+    }
+    this.placed.push({ x: best[0], y: best[1], z: best[2], r });
+    return best;
   }
 }
 

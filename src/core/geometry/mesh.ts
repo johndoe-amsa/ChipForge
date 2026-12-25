@@ -40,6 +40,18 @@ const BANDS: Record<'coupe' | 'libre' | 'flancB' | 'flancA' | 'caps', [number, n
   caps: [0.96, 1],
 };
 
+/** Nombre d'éléments du maillage d'une grille, connu sans la construire (voir gridSize). */
+export function meshCounts({ rings, nW, nE }: { rings: number; nW: number; nE: number }): { positions: number; uvs: number; normals: number; quads: number } {
+  const ring = 2 * nW + 2 * nE;
+  const caps = 2 * (nW + 1) * (nE + 1);
+  return {
+    positions: rings * ring + 2 * (nW - 1) * (nE - 1),
+    uvs: rings * (ring + 4) + caps,
+    normals: rings * ring + caps,
+    quads: (rings - 1) * ring + 2 * nW * nE,
+  };
+}
+
 export function gridToMesh(grid: ChipGrid): ChipMesh {
   const { rings, nW, nE, M, pos, base, cap0, cap1, capSec0, capSec1, flip } = grid;
   const capInterior = (nW - 1) * (nE - 1);

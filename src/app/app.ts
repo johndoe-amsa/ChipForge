@@ -15,10 +15,10 @@ import {
   type PileSettings,
   type PresetSelection,
 } from '../core/presets/presets';
-import { previewWorker, exportWorker, ghostWorker } from '../worker/client';
+import { exportFile, generateMeshes, simulate } from '../worker/client';
 import type { ChipSpec, ExportFormat, Placement } from '../worker/protocol';
 import { Viewer } from '../viewer/viewer';
-import { chipRadius, pilePyramid, scatterPile, simulatePile } from '../physics/pile';
+import { chipRadius, pilePyramid, scatterPile } from '../physics/pile';
 import type { PyramidGeometry } from '../core/pyramid';
 import { binGeometry, type BinGeometry } from '../core/bin';
 import { glbExportQuality, meshExportQuality, previewQuality, stepExportQuality, type MeshDetail, type PreviewTier, type StepDetail } from './quality';
@@ -132,7 +132,7 @@ export class App {
   private notifyQueued = false;
   private regenTimer: ReturnType<typeof setTimeout> | undefined;
   private genToken = 0;
-  private sim: { cancelled: boolean } | null = null;
+  private sim: AbortController | null = null;
   private refit = true;
   /** Affinage automatique de l'aperçu (micro-reliefs) après une pause dans les réglages. */
   private refineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -429,9 +429,9 @@ export class App {
       return;
     }
     const specs: ChipSpec[] = [r.min, r.max].map((v, i) => ({ name: `apercu_${i}`, params: { ...shown, [key]: v }, seed: this.state.seed }));
-    let res: Awaited<ReturnType<ReturnType<typeof ghostWorker>['generate']>>;
+    let res: Awaited<ReturnType<typeof generateMeshes>>;
     try {
-      res = await ghostWorker().generate(specs, previewQuality('rapide', 2));
+      res = await generateMeshes('ghost', specs, previewQuality('rapide', 2));
     } catch {
       return;
     }
@@ -541,7 +541,7 @@ export class App {
 
   private async regenerate(refine = false): Promise<void> {
     const token = ++this.genToken;
-    if (this.sim) this.sim.cancelled = true;
+    this.sim?.abort();
     this.sim = null;
     this.refining = refine;
     if (this.stale) {
@@ -555,9 +555,9 @@ export class App {
       progress: 0,
       message: refine ? 'Affinage des micro-reliefs…' : specs.length > 1 ? `Génération de ${specs.length} modèles…` : 'Génération…',
     });
-    let res: Awaited<ReturnType<ReturnType<typeof previewWorker>['generate']>>;
+    let res: Awaited<ReturnType<typeof generateMeshes>>;
     try {
-      res = await previewWorker().generate(specs, quality, (done, total) => {
+      res = await generateMeshes('preview', specs, quality, (done, total) => {
         if (token === this.genToken) this.setStatus({ progress: done / total });
       });
     } catch (e) {
@@ -598,30 +598,22 @@ export class App {
       this.finishRegen(genMs);
       return;
     }
-    const signal = { cancelled: false };
-    this.sim = signal;
+    const sim = new AbortController();
+    this.sim = sim;
     this.setStatus({ phase: 'simulation', progress: 0, message: 'Chute physique du tas…' });
     let first = true;
     try {
-      const final = await simulatePile(this.meshes, {
-        seed: this.state.seed,
-        spread: pile.spread,
-        bin: this.bin,
-        pyramid: slope,
-        precision: pile.precision,
-        signal,
-        onFrame: (tr, progress) => {
-          if (signal.cancelled) return;
-          this.transforms = tr;
-          this.viewer.updateTransforms(tr);
-          if (first && this.refit) {
-            this.viewer.frame(true);
-            first = false;
-          }
-          this.setStatus({ progress });
-        },
+      const options = { seed: this.state.seed, spread: pile.spread, bin: this.bin, pyramid: slope, precision: pile.precision };
+      const final = await simulate(this.meshes, options, sim.signal, (tr, progress) => {
+        this.transforms = tr;
+        this.viewer.updateTransforms(tr);
+        if (first && this.refit) {
+          this.viewer.frame(true);
+          first = false;
+        }
+        this.setStatus({ progress });
       });
-      if (signal.cancelled || token !== this.genToken) return;
+      if (!final || token !== this.genToken) return;
       this.transforms = final;
       this.viewer.updateTransforms(final);
       this.sim = null;
@@ -701,19 +693,21 @@ export class App {
     this.exporting = true;
     this.setStatus({ phase: 'export', progress: 0, message: `Export ${format.toUpperCase()}…` });
     try {
-      const res = await exportWorker().export(
-        format,
-        specs,
-        placements,
-        quality,
+      const res = await exportFile(
         {
-          unit: s.exp.unit,
-          uvMode: s.exp.uvMode,
-          uvScaleMM: s.exp.uvScaleMM,
-          material: s.selection.material,
-          textures: s.exp.textures,
-          baseName,
-          bin: s.mode === 'tas' && s.pile.exportBin && this.bin ? { ...this.bin } : null,
+          format,
+          chips: specs,
+          placements,
+          quality,
+          options: {
+            unit: s.exp.unit,
+            uvMode: s.exp.uvMode,
+            uvScaleMM: s.exp.uvScaleMM,
+            material: s.selection.material,
+            textures: s.exp.textures,
+            baseName,
+            bin: s.mode === 'tas' && s.pile.exportBin && this.bin ? { ...this.bin } : null,
+          },
         },
         (done, total) => this.setStatus({ progress: done / total }),
       );

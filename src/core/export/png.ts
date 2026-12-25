@@ -1,22 +1,11 @@
 import { zlibSync } from 'fflate';
+import { crc32 } from './zip';
 
 /**
  * Écrivain PNG minimal : RVB, 8 ou 16 bits par canal. Sert aux textures du GLB, format qui
  * n'accepte que PNG et JPEG et qui, contrairement à l'OBJ, déclare les cartes de relief et de
  * rugosité comme des données et non comme des couleurs.
  */
-
-const CRC = new Uint32Array(256).map((_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c;
-});
-
-function crc32(data: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < data.length; i++) c = CRC[(c ^ data[i]) & 255] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 function chunk(type: string, data: Uint8Array): Uint8Array {
   const out = new Uint8Array(12 + data.length);

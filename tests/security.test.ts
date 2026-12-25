@@ -78,7 +78,7 @@ describe('hygiène du code et des dépendances', () => {
 
   it('les dépendances d’exécution sont limitées et figées', () => {
     const pkg = JSON.parse(read('package.json'));
-    expect(Object.keys(pkg.dependencies).sort()).toEqual(['@dimforge/rapier3d-compat', 'fflate', 'three']);
+    expect(Object.keys(pkg.dependencies).sort()).toEqual(['@dimforge/rapier3d-simd-compat', 'fflate', 'three']);
     for (const v of [...Object.values(pkg.dependencies), ...Object.values(pkg.devDependencies)] as string[]) {
       expect(v).toMatch(/^\d+\.\d+\.\d+$/);
     }

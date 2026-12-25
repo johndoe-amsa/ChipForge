@@ -884,14 +884,25 @@ function signedVolume(grid: Omit<ChipGrid, 'flip' | 'colliders' | 'info'>): numb
   return vol / 6;
 }
 
+/** Largeur moyenne des entailles (demi-largeur, mm ; 0 sans entaille) : elle impose la densité du maillage. */
+function crackHalfWidth(probe: SectionEval): number {
+  const hw = Math.min(probe.cracksA.meanHalfWidth || Infinity, probe.cracksB.meanHalfWidth || Infinity);
+  return Number.isFinite(hw) ? hw : 0;
+}
+
+/** Dimensions de la grille d'un copeau, sans la construire. */
+export function gridSize(p: ChipParams, seed: number, q: QualitySettings): { rings: number; nW: number; nE: number } {
+  const { Ns, nW, nE } = resolveResolution(p, deriveShape(p), q, crackHalfWidth(new SectionEval(p, seed, [], 4, 3)));
+  return { rings: Ns + 1, nW, nE };
+}
+
 /**
  * Prévision, sans construire le copeau : sommets du maillage et part des micro-reliefs que la
  * résolution ne pourra pas porter (0 = tout est rendu, 1 = tout est lissé).
  */
 export function estimateDetail(p: ChipParams, seed: number, q: QualitySettings): { vertices: number; loss: number } {
   const probe = new SectionEval(p, seed, [], 4, 3);
-  const hw = Math.min(probe.cracksA.meanHalfWidth || Infinity, probe.cracksB.meanHalfWidth || Infinity);
-  const { Ns, nW, nE, M } = resolveResolution(p, deriveShape(p), q, Number.isFinite(hw) ? hw : 0);
+  const { Ns, nW, nE, M } = resolveResolution(p, deriveShape(p), q, crackHalfWidth(probe));
   probe.setResolution(p.length / Ns, (p.width * Math.max(p.widthStart, p.widthEnd, 1)) / nW);
   return { vertices: (Ns + 1) * M + 2 * (nW - 1) * (nE - 1), loss: probe.microAttenuation() };
 }
@@ -908,11 +919,7 @@ export function buildChipGrid(p: ChipParams, seed: number, q: QualitySettings): 
 
   // Entailles générées avant la résolution (leur largeur impose la densité)
   const probe = new SectionEval(p, seed, [], 4, 3);
-  const crackHw = Math.min(
-    probe.cracksA.meanHalfWidth || Infinity,
-    probe.cracksB.meanHalfWidth || Infinity,
-  );
-  const res = resolveResolution(p, d, q, Number.isFinite(crackHw) ? crackHw : 0);
+  const res = resolveResolution(p, d, q, crackHalfWidth(probe));
   const { Ns, nW, nE, M } = res;
   const rings = Ns + 1;
 
