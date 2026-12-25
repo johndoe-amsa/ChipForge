@@ -10,6 +10,16 @@ export interface ChipSpec {
   seed: number;
 }
 
+/** Copeau d'une scène : une copie placée d'un modèle. */
+export interface Placement {
+  name: string;
+  /** Indice du modèle dans la liste `chips`. */
+  model: number;
+  transform: RigidTransform;
+}
+
+export type ExportFormat = 'obj' | 'glb' | 'step';
+
 export interface ExportOptions {
   unit: LengthUnit;
   uvMode: UvMode;
@@ -17,7 +27,7 @@ export interface ExportOptions {
   baseName: string;
   /** Matière du preset : couleur et rugosité des matériaux de l'OBJ. */
   material: string;
-  /** OBJ : joindre les textures de relief et de rugosité (UV à l'échelle réelle seulement). */
+  /** OBJ et GLB : joindre les textures de relief et de rugosité (UV à l'échelle réelle seulement). */
   textures: boolean;
   /** Bac à copeaux à exporter avec le tas, ou null. */
   bin: BinGeometry | null;
@@ -28,9 +38,10 @@ export type WorkerRequest =
   | {
       type: 'export';
       id: number;
-      format: 'obj' | 'step';
+      format: ExportFormat;
+      /** Modèles différents. */
       chips: ChipSpec[];
-      transforms: RigidTransform[];
+      placements: Placement[];
       quality: QualitySettings;
       options: ExportOptions;
     };
@@ -46,7 +57,7 @@ export interface ExportedFile {
 export type WorkerResponse =
   | { type: 'progress'; id: number; done: number; total: number }
   | { type: 'generated'; id: number; meshes: ChipMesh[]; ms: number }
-  | { type: 'exported'; id: number; file: ExportedFile; stats: { chips: number; quads: number; vertices: number; bytes: number }; ms: number }
+  | { type: 'exported'; id: number; file: ExportedFile; stats: { chips: number; models: number; quads: number; vertices: number; bytes: number }; ms: number }
   | { type: 'cancelled'; id: number }
   | { type: 'error'; id: number; message: string };
 

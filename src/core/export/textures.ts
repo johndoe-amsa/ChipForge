@@ -1,6 +1,7 @@
 import type { ChipParams } from '../params';
 import { Rng } from '../rng';
 import { toHalf, writeEXR } from './exr';
+import { writePNG } from './png';
 
 /**
  * Textures de relief et de rugosité des copeaux, calculées (aucune image embarquée).
@@ -279,25 +280,23 @@ export function textureMaps(kind: TextureKind, s: TextureSpec): TextureMaps {
   return m;
 }
 
-/** Carte de normales (tangente, convention OpenGL : vert vers +V) et carte de rugosité, en EXR. */
-export function encodeTexture(m: TextureMaps, sizeMM: number): { relief: Uint8Array; roughness: Uint8Array } {
-  const { width: W, height: H, relief: h, roughness } = m;
+/** Valeurs entières de 0 à 1024 : pas imperceptible, et images bien plus compressibles. */
+const STEPS = 1024;
+
+/** Carte de normales (tangente, convention OpenGL : vert vers +V), ligne du haut en premier. */
+function normalMap(m: TextureMaps, sizeMM: number): [Uint16Array, Uint16Array, Uint16Array] {
+  const { width: W, height: H, relief: h } = m;
   const R = new Uint16Array(W * H);
   const G = new Uint16Array(W * H);
   const B = new Uint16Array(W * H);
-  const Y = new Uint16Array(W * H);
   // Pentes réelles (µm / µm) : l'effet est juste à l'échelle, sans intensité à régler.
   const ku = W / (2000 * sizeMM);
   const kv = H / (2000 * sizeMM);
-  // Valeurs arrondies à 1/1024 : imperceptible, et bien plus compressible.
-  const half = new Uint16Array(1025);
-  for (let k = 0; k <= 1024; k++) half[k] = toHalf(k / 1024);
-  const code = (v: number) => half[Math.min(1024, Math.max(0, Math.round(v * 1024)))];
+  const code = (v: number) => Math.min(STEPS, Math.max(0, Math.round(v * STEPS)));
   for (let y = 0; y < H; y++) {
     const o = y * W;
     const up = ((y + 1) % H) * W;
     const dn = ((y + H - 1) % H) * W;
-    // Première ligne de l'image = haut de l'espace UV.
     const t = (H - 1 - y) * W;
     for (let x = 0; x < W; x++) {
       const nx = -(h[o + (x + 1 === W ? 0 : x + 1)] - h[o + (x === 0 ? W - 1 : x - 1)]) * ku;
@@ -306,17 +305,45 @@ export function encodeTexture(m: TextureMaps, sizeMM: number): { relief: Uint8Ar
       R[t + x] = code(0.5 + 0.5 * nx * l);
       G[t + x] = code(0.5 + 0.5 * ny * l);
       B[t + x] = code(0.5 + 0.5 * l);
-      Y[t + x] = half[Math.round(roughness[o + x] * 256) * 4];
     }
   }
+  return [R, G, B];
+}
+
+/** Rugosité sur `steps` niveaux, ligne du haut en premier. */
+function roughnessMap(m: TextureMaps, steps: number): Uint16Array {
+  const { width: W, height: H, roughness } = m;
+  const out = new Uint16Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[(H - 1 - y) * W + x] = Math.round(roughness[y * W + x] * steps);
+  return out;
+}
+
+export interface EncodedTexture {
+  relief: Uint8Array;
+  roughness: Uint8Array;
+}
+
+/** Images EXR (voir exr.ts), pour l'OBJ. */
+export function encodeTexture(m: TextureMaps, sizeMM: number): EncodedTexture {
+  const { width: W, height: H } = m;
+  const half = Uint16Array.from({ length: STEPS + 1 }, (_, k) => toHalf(k / STEPS));
+  const [R, G, B] = normalMap(m, sizeMM).map((c) => c.map((v) => half[v]));
   return {
     relief: writeEXR(W, H, [
       { name: 'R', data: R },
       { name: 'G', data: G },
       { name: 'B', data: B },
     ]),
-    roughness: writeEXR(W, H, [{ name: 'Y', data: Y }]),
+    roughness: writeEXR(W, H, [{ name: 'Y', data: roughnessMap(m, 256).map((v) => half[v * 4]) }]),
   };
+}
+
+/** Images PNG pour le GLB : relief sur 16 bits, rugosité dans le vert et métal dans le bleu. */
+export function encodeTexturePNG(m: TextureMaps, sizeMM: number): EncodedTexture {
+  const { width: W, height: H } = m;
+  const [R, G, B] = normalMap(m, sizeMM).map((c) => c.map((v) => Math.min(65535, v * 64)));
+  const full = new Uint16Array(W * H).fill(255);
+  return { relief: writePNG(W, H, 16, [R, G, B]), roughness: writePNG(W, H, 8, [full, roughnessMap(m, 255), full]) };
 }
 
 /** Fichiers d'image d'un export, dans l'ordre d'écriture. */

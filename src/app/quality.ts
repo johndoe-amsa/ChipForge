@@ -14,17 +14,34 @@ export function previewQuality(tier: PreviewTier, n: number): QualitySettings {
   return tier === 'detaille' ? share(DETAILED_QUALITY, n, 3_000_000, 8_000) : share(PREVIEW_QUALITY, n, 700_000, 4_000);
 }
 
-const MESH: Record<MeshDetail, { q: QualitySettings; total: number }> = {
-  standard: { q: { ...EXPORT_QUALITY, maxVertices: 400_000 }, total: 2_000_000 },
-  fin: { q: { ...EXPORT_QUALITY, maxVertices: 1_200_000 }, total: 4_000_000 },
+interface MeshBudget {
+  q: QualitySettings;
+  /** Sommets du fichier : OBJ (chaque copeau y est recopié) et GLB (chaque modèle une seule fois). */
+  obj: number;
+  glb: number;
+  /** Plancher par copeau dans un très grand tas. */
+  floor: number;
+}
+
+const MESH: Record<MeshDetail, MeshBudget> = {
+  standard: { q: { ...EXPORT_QUALITY, maxVertices: 400_000 }, obj: 2_000_000, glb: 2_500_000, floor: 10_000 },
+  fin: { q: { ...EXPORT_QUALITY, maxVertices: 1_200_000 }, obj: 4_000_000, glb: 6_000_000, floor: 20_000 },
   ultra: {
     q: { ...EXPORT_QUALITY, densityAlong: 20, widthSegments: 32, thicknessSegments: 8, ringsPerTurn: 96, maxVertices: 3_000_000, microSamples: 8 },
-    total: 8_000_000,
+    obj: 8_000_000,
+    glb: 14_000_000,
+    floor: 40_000,
   },
 };
 
+/** OBJ : budget réparti entre les `n` copeaux du tas. */
 export function meshExportQuality(d: MeshDetail, n: number): QualitySettings {
-  return share(MESH[d].q, n, MESH[d].total, 20_000);
+  return share(MESH[d].q, n, MESH[d].obj, MESH[d].floor);
+}
+
+/** GLB : budget réparti entre les seuls modèles différents. */
+export function glbExportQuality(d: MeshDetail, models: number): QualitySettings {
+  return share(MESH[d].q, models, MESH[d].glb, MESH[d].floor);
 }
 
 const STEP: Record<StepDetail, { q: QualitySettings; total: number }> = {

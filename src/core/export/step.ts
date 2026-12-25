@@ -2,7 +2,7 @@ import type { ChipGrid } from '../geometry/chip';
 import { GROUP_NAMES } from '../geometry/chip';
 import { temperFaces, type RGB } from '../temper';
 import { BOX_FACES, boxCorners, type Box } from '../bin';
-import { transformPoints, type RigidTransform } from './transform';
+import { IDENTITY, quatToMatrix, transformPoints, type RigidTransform } from './transform';
 
 /**
  * Exporteur STEP AP214 (ISO 10303-21) en B-Rep NURBS, écrit sans dépendance.
@@ -15,7 +15,8 @@ import { transformPoints, type RigidTransform } from './transform';
  * communes et le solide est étanche. Les points de la grille servent de polygone de
  * contrôle (approximation B-spline, sans dépassement).
  *
- * Plusieurs copeaux → assemblage (un produit nommé par copeau). Chaque groupe de faces
+ * Plusieurs copeaux → assemblage (un produit nommé par copeau ou par modèle ; les copies d'un même
+ * modèle sont des occurrences placées, sa géométrie n'est écrite qu'une fois). Chaque groupe de faces
  * porte une couleur distincte pour faciliter l'affectation de matériaux dans KeyShot ; avec
  * les couleurs de revenu, chaque face prend la teinte moyenne de cette face du copeau.
  * Repère : Z vertical (convention CAO), unité : mm.
@@ -25,6 +26,8 @@ export interface ChipStepItem {
   name: string;
   grid: ChipGrid;
   transform: RigidTransform;
+  /** Copies du modèle placées dans l'assemblage (remplacent `transform`). */
+  instances?: { name: string; transform: RigidTransform }[];
 }
 
 /** Objet fait de pavés (bac à copeaux), déjà placé dans le repère de la scène. */
@@ -153,10 +156,13 @@ function writeProduct(c: Ctx, name: string): { pd: number; pds: number } {
   return { pd, pds };
 }
 
-function writeAxis(w: Writer): number {
-  const o = w.add(`CARTESIAN_POINT('',(0.,0.,0.))`);
-  const z = w.add(`DIRECTION('',(0.,0.,1.))`);
-  const x = w.add(`DIRECTION('',(1.,0.,0.))`);
+/** Repère de placement ; `tr` est donné dans le repère de la scène (Y vertical). */
+function writeAxis(w: Writer, tr: RigidTransform = IDENTITY): number {
+  const R = quatToMatrix(tr.q);
+  // (x, y, z)_Y-up → (x, −z, y)_Z-up : l'axe Z du fichier est l'axe Y de la scène.
+  const o = w.add(`CARTESIAN_POINT('',(${real(tr.t[0])},${real(-tr.t[2])},${real(tr.t[1])}))`);
+  const z = w.add(`DIRECTION('',(${real(R[1])},${real(-R[7])},${real(R[4])}))`);
+  const x = w.add(`DIRECTION('',(${real(R[0])},${real(-R[6])},${real(R[3])}))`);
   return w.add(`AXIS2_PLACEMENT_3D('',#${o},#${z},#${x})`);
 }
 
@@ -399,8 +405,10 @@ export function writeSTEPStream(
 
   const c: Ctx = { w, geomCtx, productCtx, pdCtx, styles, styled: [], colorStyles: new Map() };
 
-  if (count === 1) {
-    const it = getItem(0);
+  const first = getItem(0);
+  const single = count === 1 && ('boxes' in first || (first.instances?.length ?? 1) === 1);
+  if (single) {
+    const it = 'grid' in first && first.instances ? { ...first, ...first.instances[0], instances: undefined } : first;
     const { pds } = writeProduct(c, it.name);
     const axis = writeAxis(w);
     const solids = writeSolids(c, it);
@@ -413,21 +421,26 @@ export function writeSTEPStream(
     const childAxes: number[] = [];
     const children: { pd: number; rep: number; axis: number; name: string }[] = [];
     for (let i = 0; i < count; i++) {
-      const it = getItem(i);
+      const raw = i === 0 ? first : getItem(i);
+      // Copies d'un modèle : le solide reste dans son repère propre, chaque occurrence le place.
+      const copies = 'grid' in raw ? raw.instances : undefined;
+      const it = copies ? { ...(raw as ChipStepItem), transform: IDENTITY } : raw;
       const prod = writeProduct(c, it.name);
       const axis = writeAxis(w);
       const solids = writeSolids(c, it);
       const rep = w.add(`ADVANCED_BREP_SHAPE_REPRESENTATION(${str(it.name)},${refs([axis, ...solids])},#${geomCtx})`);
       w.add(`SHAPE_DEFINITION_REPRESENTATION(#${prod.pds},#${rep})`);
-      children.push({ pd: prod.pd, rep, axis, name: it.name });
-      childAxes.push(writeAxis(w));
+      for (const c of copies ?? [{ name: it.name, transform: IDENTITY }]) {
+        children.push({ pd: prod.pd, rep, axis, name: c.name });
+        childAxes.push(writeAxis(w, c.transform));
+      }
     }
     const rootRep = w.add(`SHAPE_REPRESENTATION(${str(rootName)},${refs([rootAxis, ...childAxes])},#${geomCtx})`);
     w.add(`SHAPE_DEFINITION_REPRESENTATION(#${root.pds},#${rootRep})`);
     children.forEach((ch, k) => {
       const nauo = w.add(`NEXT_ASSEMBLY_USAGE_OCCURRENCE('${k + 1}',${str(ch.name)},'',#${root.pd},#${ch.pd},$)`);
       const pds = w.add(`PRODUCT_DEFINITION_SHAPE('Placement','Placement of an item',#${nauo})`);
-      const idt = w.add(`ITEM_DEFINED_TRANSFORMATION('','',#${childAxes[k]},#${ch.axis})`);
+      const idt = w.add(`ITEM_DEFINED_TRANSFORMATION('','',#${ch.axis},#${childAxes[k]})`);
       const rel = w.add(
         `(REPRESENTATION_RELATIONSHIP('','',#${ch.rep},#${rootRep})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#${idt})SHAPE_REPRESENTATION_RELATIONSHIP())`,
       );

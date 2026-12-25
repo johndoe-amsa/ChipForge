@@ -595,14 +595,15 @@ class SectionEval {
     const a = -Math.PI / 2 + Math.PI * v;
     let bulge = 1;
     let shift = 0;
-    if (micro && this.flankRough > 0) {
+    if (this.flankRough > 0) {
       const sc = 0.4 * this.p.thickness;
       const w = 4 * v * (1 - v);
       const q = isB ? 401.3 : 557.9;
       // Grain fin, aligné en travers du bord comme les traces de déchirement.
       const g = this.noise.noise2(l.s / sc + q, v * 2.3 + 11.9) + 0.8 * this.noise.noise2((2.9 * l.s) / sc + q + 60.1, v * 1.2 + 47.7);
       bulge += 0.9 * this.flankRough * w * g;
-      shift = 0.12 * this.flankRough * w * (yl - yc) * this.noise.noise2(l.s / (2.2 * sc) + (isB ? 91.7 : 33.1), v * 1.7 + 71.9);
+      // La surface de dépliage suit ce grain dans la largeur : la texture ne s'y étire pas.
+      if (micro) shift = 0.12 * this.flankRough * w * (yl - yc) * this.noise.noise2(l.s / (2.2 * sc) + (isB ? 91.7 : 33.1), v * 1.7 + 71.9);
     }
     const dx = d * Math.max(0.4, bulge) * Math.cos(a);
     out[o] = isB ? x0 + dx : x0 - dx;
@@ -637,7 +638,6 @@ function resolveResolution(p: ChipParams, d: ShapeDerived, q: QualitySettings, c
   let Ns = Math.max(8, Math.ceil(L * q.densityAlong), Math.ceil(turns * q.ringsPerTurn));
   if (d.kappaTangle > 0) Ns = Math.max(Ns, Math.ceil(L * d.kappaTangle * 10));
   if (p.linkedSegments > 1) Ns = Math.max(Ns, Math.round(p.linkedSegments) * 16);
-  const NsMacro = Ns;
   let nW = Math.max(4, q.widthSegments);
   const nE = Math.min(24, Math.max(3, q.thicknessSegments));
   if (q.resolveMicro) {
@@ -655,17 +655,15 @@ function resolveResolution(p: ChipParams, d: ShapeDerived, q: QualitySettings, c
     nW = Math.max(nW, Math.ceil(p.width * Math.max(p.widthStart, p.widthEnd, 1) * fAcross * (q.microSamples - 1)));
   }
   nW = Math.min(160, nW + (nW % 2));
-  let M = 2 * nW + 2 * nE;
-  let ringsMax = Math.floor(q.maxVertices / M) - 1;
-  if (Ns > ringsMax) {
-    // Priorité à la macro-forme : on réduit d'abord la largeur si nécessaire.
-    if (ringsMax < NsMacro && nW > q.widthSegments) {
-      nW = Math.max(4, q.widthSegments + (q.widthSegments % 2));
-      M = 2 * nW + 2 * nE;
-      ringsMax = Math.floor(q.maxVertices / M) - 1;
-    }
-    Ns = Math.max(8, Math.min(Ns, ringsMax));
+  // Budget trop court : la largeur cède d'abord, juste ce qu'il faut et jusqu'à son minimum, car les
+  // lamelles et les entailles se jouent dans la longueur ; ensuite seulement le nombre d'anneaux.
+  const nWMin = Math.min(nW, Math.max(4, q.widthSegments + (q.widthSegments % 2)));
+  if (Ns + 1 > Math.floor(q.maxVertices / (2 * nW + 2 * nE))) {
+    const fit = 2 * Math.floor((q.maxVertices / (Ns + 1) - 2 * nE) / 4);
+    nW = Math.min(nW, Math.max(nWMin, fit));
   }
+  const M = 2 * nW + 2 * nE;
+  Ns = Math.max(8, Math.min(Ns, Math.floor(q.maxVertices / M) - 1));
   return { Ns, nW, nE, M, turns };
 }
 
@@ -884,6 +882,18 @@ function signedVolume(grid: Omit<ChipGrid, 'flip' | 'colliders' | 'info'>): numb
   capVol(cap0, false);
   capVol(cap1, true);
   return vol / 6;
+}
+
+/**
+ * Prévision, sans construire le copeau : sommets du maillage et part des micro-reliefs que la
+ * résolution ne pourra pas porter (0 = tout est rendu, 1 = tout est lissé).
+ */
+export function estimateDetail(p: ChipParams, seed: number, q: QualitySettings): { vertices: number; loss: number } {
+  const probe = new SectionEval(p, seed, [], 4, 3);
+  const hw = Math.min(probe.cracksA.meanHalfWidth || Infinity, probe.cracksB.meanHalfWidth || Infinity);
+  const { Ns, nW, nE, M } = resolveResolution(p, deriveShape(p), q, Number.isFinite(hw) ? hw : 0);
+  probe.setResolution(p.length / Ns, (p.width * Math.max(p.widthStart, p.widthEnd, 1)) / nW);
+  return { vertices: (Ns + 1) * M + 2 * (nW - 1) * (nE - 1), loss: probe.microAttenuation() };
 }
 
 function spineStepCount(p: ChipParams, d: ShapeDerived): number {

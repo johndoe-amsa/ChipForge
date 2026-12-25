@@ -9,7 +9,8 @@ L'application tourne entièrement dans le navigateur : aucune donnée ne quitte 
 - **Couleurs de revenu** : teintes d'oxydation (paille, or, bronze, pourpre, bleu…) variant le long du copeau, d'une face à l'autre et d'un copeau à l'autre.
 - **Mode tas** : jusqu'à 1000 copeaux variés autour du preset, chute physique réaliste et déterministe, sur la grille, dans un **bac à copeaux** ou moulés en **tas pyramidal**. Le tas est calculé à la demande (bouton *Générer le tas*).
 - **Aléatoire** : variation globale de tous les paramètres autour du preset, ou **plages ciblées** (ex. longueur entre 15 et 40 mm, épaisseur entre 0,08 et 0,2 mm), en copeau unique comme en tas.
-- **Exports** : OBJ (+ MTL, archive .zip) et **STEP AP214 en B-Rep NURBS**, couleurs de revenu et bac compris.
+- **Exports** : **GLB** (rendu, grands tas), OBJ (+ MTL et textures, archive .zip) et **STEP AP214 en B-Rep NURBS**, couleurs
+  de revenu et bac compris.
 
 ---
 
@@ -107,6 +108,11 @@ ne relance pas le calcul, qui peut être long pour un grand lot. Le tas affiché
 tire une nouvelle seed et relance aussitôt. L'export est refusé tant que le tas affiché ne correspond pas aux réglages.
 En copeau unique, l'aperçu reste instantané.
 
+**Modèles différents** (30 par défaut) : un grand tas est fait de quelques dizaines de modèles, tirés selon les réglages
+d'aléatoire, qui reviennent à tour de rôle ; chaque copie tombe dans sa propre position. Les modèles ne sont calculés,
+affichés et (en GLB et en STEP) écrits qu'une fois : la génération est bien plus rapide et chaque modèle peut garder ses
+micro-reliefs. Un nombre de modèles égal au nombre de copeaux redonne un tas sans aucune répétition.
+
 **Simulation *Rapide* / *Précise*** (réglage du tas) :
 - *Rapide* (défaut) : au-delà de 120 copeaux, les pavés de collision de chaque copeau sont regroupés par 2 (jusqu'à 400)
   puis par 3 (enveloppe un peu plus large, contacts beaucoup moins nombreux) ; le tas est jugé immobile quand 98 % des
@@ -131,6 +137,24 @@ retourné d'un demi-tour (rotation : les copeaux gardent leur sens d'enroulement
 puis le moule est retiré et les bords s'affaissent un peu. La taille de la pyramide découle du volume des copeaux.
 
 ## Exports
+
+| Format | Pour | Grand tas |
+| --- | --- | --- |
+| GLB | rendu dans Blender ou KeyShot | modèles écrits une fois, budget de détail réparti entre eux seuls |
+| OBJ | retoucher la géométrie (quads) | chaque copeau est recopié : budget partagé entre tous, micro-reliefs lissés |
+| STEP | CAO, KeyShot | modèles écrits une fois, copies placées dans l'assemblage |
+
+La fenêtre d'export annonce la taille prévue du fichier (GLB, OBJ) et prévient quand la résolution ne peut pas porter tous
+les micro-reliefs. Quand le budget de sommets est trop court, la section cède d'abord des segments, puis le nombre
+d'anneaux baisse.
+
+### GLB (`.glb`, glTF 2.0)
+- Un nœud `copeau_###` par copeau, placé sur un maillage `modele_###` partagé ; un tas est regroupé sous un nœud parent.
+  Dans Blender (testé avec les versions 4.2 et 5.3), 1000 copeaux deviennent 1000 objets liés à 30 maillages.
+- Triangles, normales lisses, UV et un matériau par groupe de faces, comme l'OBJ. Couleur du métal, rugosité et relief sont
+  déjà branchés (images PNG incluses, relief sur 16 bits).
+- **Couleurs de revenu** : dégradé complet, porté par les sommets (`COLOR_0`) et relié à la couleur de base.
+- Unité **mm** (défaut, 1 unité = 1 mm, comme l'OBJ) ou **m** (taille réelle, convention du glTF). Aucune extension utilisée.
 
 ### OBJ (archive `.zip` = `.obj` + `.mtl` + textures)
 - Maillage **quad** soudé, **normales lisses** (séparées aux faces de rupture), **UV** sans recouvrement :
@@ -167,7 +191,8 @@ Chaque copeau devient un `MANIFOLD_SOLID_BREP` de **6 faces NURBS** :
 Les points de la grille servent de pôles de contrôle (approximation B-spline sans dépassement).
 Les surfaces voisines partagent exactement leurs pôles de bord et leurs nœuds, si bien que les arêtes
 (`B_SPLINE_CURVE_WITH_KNOTS`) sont rigoureusement communes et le solide est étanche.
-Un tas est écrit comme un **assemblage** (un produit nommé par copeau).
+Un tas est écrit comme un **assemblage** : un produit par modèle, écrit une seule fois, et une occurrence nommée et placée par
+copeau. Un tas de 1000 copeaux ne contient donc que la géométrie de ses modèles.
 Chaque groupe de faces porte une **couleur distincte**, ce qui permet de séparer les matériaux dans KeyShot.
 Avec les **couleurs de revenu**, chaque face prend la teinte moyenne de cette face du copeau (couleur sRGB par face et
 par copeau, lue par les lecteurs STEP qui gèrent les couleurs, dont OpenCascade). Le **bac** exporté est une pièce `bac`
@@ -200,7 +225,7 @@ Le site est 100 % statique : pas de serveur, pas de variable d'environnement, pa
 | Import de presets | JSON limité à 256 Ko. Seules les clés connues sont lues (protection contre la pollution de prototype), les valeurs sont bornées et les identifiants vérifiés contre les listes internes. Rien n'est exécuté. |
 | Dépendances | 3 bibliothèques d'exécution (`three`, `fflate`, `@dimforge/rapier3d-compat`), versions **figées** + `package-lock.json`. `.npmrc` : `ignore-scripts=true` (aucun script d'installation tiers exécuté). `npm audit` : 0 vulnérabilité. |
 | CI | `.github/workflows/ci.yml` : audit, typage, tests, build et contrôle du bundle, à chaque push. Droits en lecture seule, actions GitHub figées par SHA de commit. `.github/dependabot.yml` : pas de montée de version automatique (versions figées) ; activer « Dependabot security updates » dans *Settings → Code security* pour recevoir les correctifs de sécurité. |
-| Fichiers générés | OBJ, MTL et STEP sont du texte pur ; les textures sont des images EXR sans métadonnées personnelles. Les noms de fichiers sont assainis. Les téléchargements se font en local (Blob), sans réseau. |
+| Fichiers générés | OBJ, MTL et STEP sont du texte pur ; GLB et images ne contiennent que la géométrie et les matériaux. Les noms de fichiers sont assainis. Les téléchargements se font en local (Blob), sans réseau. |
 
 ## Développement
 
@@ -233,7 +258,9 @@ src/
     random.ts           aléatoire : variation globale / ciblée, plages par paramètre, validation à l'import
     export/obj.ts       OBJ/MTL en flux
     export/textures.ts  textures calculées de relief et de rugosité
-    export/exr.ts       écriture OpenEXR
+    export/exr.ts       écriture OpenEXR (textures de l'OBJ)
+    export/png.ts       écriture PNG 8 et 16 bits (textures du GLB)
+    export/glb.ts       GLB (glTF 2.0) à modèles partagés
     export/step.ts      STEP AP214 B-Rep NURBS en flux
   worker/               génération et export hors du thread d'interface
   physics/pile.ts       chute physique (Rapier, chargé à la demande)

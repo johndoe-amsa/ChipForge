@@ -38,7 +38,14 @@ export function buildPilePanel(app: App): PanelDef {
   const defSpread: NumberDef = { ...defCount, log: false, label: 'Étalement', hint: 'Rayon de la zone de chute (0 = automatique).', unit: 'mm', min: 0, max: 200, step: 1, hardMin: 0, hardMax: 2000, integer: false };
   const pile = () => app.state.pile;
   const count = numberControl(defCount, () => pile().count, (v) => app.setPile({ count: Math.round(Math.min(MAX_PILE_COUNT, Math.max(1, v))) }), () => pile().count !== DEFAULT_PILE.count, () => app.setPile({ count: DEFAULT_PILE.count }), 'pile-count');
-  const lot = section({ icon: 'layers', title: 'Lot', body: [count.el, h('p', { class: 'cf-hint cf-hint-after', text: 'Les écarts entre copeaux (variation globale, plages) se règlent dans le panneau Aléatoire.' })] });
+  const defModels: NumberDef = {
+    ...defCount,
+    label: 'Modèles différents',
+    hint: 'Un grand tas reprend ces modèles, chacun tombé dans sa propre position. Moins de modèles : génération plus rapide et plus de détail par copeau à l’export GLB.',
+    max: 200,
+  };
+  const models = numberControl(defModels, () => pile().models, (v) => app.setPile({ models: Math.round(Math.min(MAX_PILE_COUNT, Math.max(1, v))) }), () => pile().models !== DEFAULT_PILE.models, () => app.setPile({ models: DEFAULT_PILE.models }), 'pile-models');
+  const lot = section({ icon: 'layers', title: 'Lot', body: [count.el, models.el, h('p', { class: 'cf-hint cf-hint-after', text: 'Les écarts entre copeaux (variation globale, plages) se règlent dans le panneau Aléatoire.' })] });
 
   // --- Réceptacle
   const container = segmented(
@@ -114,7 +121,7 @@ export function buildPilePanel(app: App): PanelDef {
     empty.hidden = tas;
     settings.hidden = !tas;
     footer.hidden = !tas;
-    for (const c of [count, spread, physics, precision, container, slope, binL, binW, binH]) c.refresh();
+    for (const c of [count, models, spread, physics, precision, container, slope, binL, binW, binH]) c.refresh();
     precisionWrap.hidden = !pile().physics;
     const inBin = pile().container === 'bac';
     const inPyr = pile().container === 'pyramide';

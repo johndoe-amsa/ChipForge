@@ -125,6 +125,40 @@ describe('export STEP (relu par OpenCascade)', () => {
     for (const m of res.meshes) expect(triVolume(m)).toBeGreaterThan(0);
   });
 
+  it('modèle répété : écrit une fois, chaque copie est à la même place que le copeau recopié', () => {
+    const grid = buildChipGrid(composePreset({ material: 'titane', process: 'tournage', form: '6.2' }), 100, STEP_QUALITY);
+    const copies = [0, 1, 2, 3].map((k) => {
+      const q = [0.3 * k, 0.5, -0.2 * k, 0.8];
+      const l = Math.hypot(...q);
+      const transform: RigidTransform = { q: q.map((c) => c / l) as RigidTransform['q'], t: [12 * k, 3 + k, -7 * k] };
+      return { name: `copeau_${k + 1}`, transform };
+    });
+    const once = writeSTEP([{ name: 'modele_001', grid, transform: IDENTITY, instances: copies }], 'tas.stp');
+    const each = writeSTEP(copies.map((c) => ({ name: c.name, grid, transform: c.transform })), 'tas.stp');
+    expect(once.length).toBeLessThan(0.3 * each.length);
+    // Boîte englobante de chaque copeau, placement compris.
+    const boxes = (bytes: Uint8Array) => {
+      const res = readStep(bytes);
+      expect(res.success).toBe(true);
+      expect(res.meshes.length).toBe(4);
+      return res.meshes
+        .map((m) => {
+          const P = m.attributes.position.array;
+          const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+          P.forEach((v, i) => {
+            b[i % 3] = Math.min(b[i % 3], v);
+            b[3 + (i % 3)] = Math.max(b[3 + (i % 3)], v);
+          });
+          return b;
+        })
+        .sort((a, b) => a[0] - b[0]);
+    };
+    const a = boxes(once);
+    const b = boxes(each);
+    a.forEach((box, i) => box.forEach((v, c) => expect(Math.abs(v - b[i][c])).toBeLessThan(0.05)));
+    for (const c of copies) expect(new TextDecoder().decode(once)).toContain(`'${c.name}'`);
+  });
+
   it('reste lisible par OpenCascade pour toutes les formes ISO', { timeout: 300000 }, () => {
     for (const f of FORMS) {
       // Longueur plafonnée pour garder une tessellation OpenCascade rapide dans les tests.

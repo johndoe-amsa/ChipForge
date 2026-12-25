@@ -1,5 +1,6 @@
+import { estimateDetail } from '../core/geometry/chip';
 import type { ChipMesh } from '../core/geometry/mesh';
-import { PARAM_DEF_MAP, type ChipParams, type ParamKey } from '../core/params';
+import { PARAM_DEF_MAP, sanitizeParams, type ChipParams, type ParamKey, type QualitySettings } from '../core/params';
 import { DEFAULT_RANDOM, drawParams, withSalt, type ParamRange, type ParamRanges, type RandomSettings, type VariationMode } from '../core/random';
 import { hashSeed } from '../core/rng';
 import type { LengthUnit, UvMode } from '../core/export/obj';
@@ -15,12 +16,12 @@ import {
   type PresetSelection,
 } from '../core/presets/presets';
 import { previewWorker, exportWorker, ghostWorker } from '../worker/client';
-import type { ChipSpec } from '../worker/protocol';
+import type { ChipSpec, ExportFormat, Placement } from '../worker/protocol';
 import { Viewer } from '../viewer/viewer';
 import { chipRadius, pilePyramid, scatterPile, simulatePile } from '../physics/pile';
 import type { PyramidGeometry } from '../core/pyramid';
 import { binGeometry, type BinGeometry } from '../core/bin';
-import { meshExportQuality, previewQuality, stepExportQuality, type MeshDetail, type PreviewTier, type StepDetail } from './quality';
+import { glbExportQuality, meshExportQuality, previewQuality, stepExportQuality, type MeshDetail, type PreviewTier, type StepDetail } from './quality';
 import { parsePreset, serializePreset } from './presetFile';
 import { downloadBytes, formatBytes, formatCount } from '../ui/dom';
 import { toast } from '../ui/toast';
@@ -43,7 +44,7 @@ export interface ExportSettings {
   unit: LengthUnit;
   uvMode: UvMode;
   uvScaleMM: number;
-  /** OBJ : textures de relief et de rugosité jointes. */
+  /** OBJ et GLB : textures de relief et de rugosité jointes. */
   textures: boolean;
   meshDetail: MeshDetail;
   stepDetail: StepDetail;
@@ -74,6 +75,17 @@ export interface AppState {
   exp: ExportSettings;
 }
 
+/** Prévision d'un export avec les réglages courants. */
+export interface ExportPlan {
+  quality: QualitySettings;
+  chips: number;
+  models: number;
+  /** Sommets écrits dans le fichier. */
+  vertices: number;
+  /** Part des micro-reliefs que le maillage exporté ne pourra pas porter (0–1). */
+  loss: number;
+}
+
 export interface Status {
   phase: 'pret' | 'generation' | 'simulation' | 'export' | 'erreur';
   progress: number;
@@ -92,8 +104,9 @@ const randomSeed = () => {
 export class App {
   readonly state: AppState;
   readonly viewer: Viewer;
+  /** Maillage de chaque copeau affiché ; les copies d'un même modèle partagent le même objet. */
   meshes: ChipMesh[] = [];
-  /** Paramètres effectifs des copeaux affichés (après tirage). */
+  /** Paramètres effectifs des modèles affichés (après tirage). */
   drawnParams: ChipParams[] = [];
   /** Aperçu de plage : paramètre dont les extrêmes sont montrés en transparence (copeau unique). */
   rangePreview: ParamKey | null = null;
@@ -460,6 +473,7 @@ export class App {
 
   // ------------------------------------------------------------ génération
 
+  /** Modèles de copeaux à générer : un seul, ou ceux du tas (voir chipCount). */
   chipSpecs(): ChipSpec[] {
     const s = this.state;
     if (s.mode === 'unique') {
@@ -474,14 +488,24 @@ export class App {
       return [{ name: 'copeau_001', params, seed: s.seed }];
     }
     const out: ChipSpec[] = [];
-    for (let i = 0; i < s.pile.count; i++) {
+    for (let i = 0; i < Math.min(s.pile.count, s.pile.models); i++) {
       out.push({
-        name: `copeau_${String(i + 1).padStart(3, '0')}`,
+        name: `modele_${String(i + 1).padStart(3, '0')}`,
         params: drawParams(s.params, s.seed, i, s.random),
         seed: hashSeed(s.seed, i),
       });
     }
     return out;
+  }
+
+  /** Nombre de copeaux de la scène. */
+  get chipCount(): number {
+    return this.state.mode === 'tas' ? this.state.pile.count : 1;
+  }
+
+  /** Modèle du copeau `i` : les modèles reviennent à tour de rôle, donc bien mélangés dans le tas. */
+  private modelOf(i: number, models: number): number {
+    return i % models;
   }
 
   /**
@@ -525,11 +549,11 @@ export class App {
       this.emit('stale');
     }
     const specs = this.chipSpecs();
-    const quality = previewQuality(refine ? 'detaille' : this.state.view.tier, specs.length);
+    const quality = previewQuality(refine ? 'detaille' : this.state.view.tier, this.chipCount);
     this.setStatus({
       phase: 'generation',
       progress: 0,
-      message: refine ? 'Affinage des micro-reliefs…' : specs.length > 1 ? `Génération de ${specs.length} copeaux…` : 'Génération…',
+      message: refine ? 'Affinage des micro-reliefs…' : specs.length > 1 ? `Génération de ${specs.length} modèles…` : 'Génération…',
     });
     let res: Awaited<ReturnType<ReturnType<typeof previewWorker>['generate']>>;
     try {
@@ -541,7 +565,8 @@ export class App {
       return;
     }
     if (!res || token !== this.genToken) return;
-    this.meshes = res.meshes;
+    const models = res.meshes;
+    this.meshes = Array.from({ length: this.chipCount }, (_, i) => models[this.modelOf(i, models.length)]);
     this.drawnParams = specs.map((sp) => sp.params);
     const genMs = res.ms;
     this.refining = false;
@@ -636,7 +661,21 @@ export class App {
     return this.status.phase === 'simulation' || (this.status.phase === 'generation' && !this.refining);
   }
 
-  async exportAs(format: 'obj' | 'step'): Promise<void> {
+  /** Résolution, taille et perte de détail prévues pour un export. */
+  exportPlan(format: ExportFormat): ExportPlan {
+    const { exp, seed } = this.state;
+    const specs = this.chipSpecs();
+    const chips = this.chipCount;
+    const models = specs.length;
+    const quality =
+      format === 'obj' ? meshExportQuality(exp.meshDetail, chips) : format === 'glb' ? glbExportQuality(exp.meshDetail, models) : stepExportQuality(exp.stepDetail, models);
+    // Quelques modèles suffisent pour une prévision.
+    const sample = specs.slice(0, 8).map((sp) => estimateDetail(sanitizeParams(sp.params), (sp.seed ?? seed) >>> 0, quality));
+    const mean = (f: (e: { vertices: number; loss: number }) => number) => sample.reduce((a, e) => a + f(e), 0) / Math.max(1, sample.length);
+    return { quality, chips, models, vertices: mean((e) => e.vertices) * (format === 'obj' ? chips : models), loss: mean((e) => e.loss) };
+  }
+
+  async exportAs(format: ExportFormat): Promise<void> {
     if (this.exporting) return;
     if (this.busy) {
       toast('Patientez : la génération ou la simulation est en cours.', 'warn');
@@ -647,20 +686,25 @@ export class App {
       return;
     }
     const specs = this.chipSpecs();
-    if (specs.length !== this.transforms.length) {
+    if (this.chipCount !== this.transforms.length) {
       toast('Aperçu non synchronisé, nouvel essai dans un instant.', 'warn');
       return;
     }
     const s = this.state;
-    const quality = format === 'obj' ? meshExportQuality(s.exp.meshDetail, specs.length) : stepExportQuality(s.exp.stepDetail, specs.length);
+    const { quality } = this.exportPlan(format);
+    const placements: Placement[] = this.transforms.map((t, i) => ({
+      name: `copeau_${String(i + 1).padStart(3, '0')}`,
+      model: this.modelOf(i, specs.length),
+      transform: { q: [...t.q], t: [...t.t] },
+    }));
     const baseName = safeFileName(s.exp.baseName || this.defaultBaseName());
     this.exporting = true;
-    this.setStatus({ phase: 'export', progress: 0, message: `Export ${format === 'obj' ? 'OBJ' : 'STEP'}…` });
+    this.setStatus({ phase: 'export', progress: 0, message: `Export ${format.toUpperCase()}…` });
     try {
       const res = await exportWorker().export(
         format,
         specs,
-        this.transforms.map((t) => ({ q: [...t.q], t: [...t.t] })),
+        placements,
         quality,
         {
           unit: s.exp.unit,
@@ -674,7 +718,9 @@ export class App {
         (done, total) => this.setStatus({ progress: done / total }),
       );
       downloadBytes(res.file.parts, res.file.name, res.file.mime);
-      const what = format === 'obj' ? `${formatCount(res.stats.quads)} quads · ${formatCount(res.stats.vertices)} sommets` : `${formatCount(res.stats.chips)} solide(s) NURBS`;
+      const { chips, models, quads, vertices } = res.stats;
+      const lot = chips > models ? `${formatCount(chips)} copeaux, ${formatCount(models)} modèles` : `${formatCount(chips)} copeau${chips > 1 ? 'x' : ''}`;
+      const what = format === 'step' ? `${lot} · solides NURBS` : `${lot} · ${formatCount(quads)} quads · ${formatCount(vertices)} sommets`;
       toast(`${res.file.name} exporté — ${what} · ${formatBytes(res.file.size)} · ${(res.ms / 1000).toFixed(1)} s`, 'ok');
     } catch (e) {
       toast(`Échec de l'export : ${(e as Error).message}`, 'error');

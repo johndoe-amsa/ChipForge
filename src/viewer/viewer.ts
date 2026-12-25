@@ -13,10 +13,14 @@ export const GHOST_MAX = 0xffa94d;
 
 export type UvPreview = { mode: 'reel' | 'normalise'; scaleMM: number };
 
-interface ChipObject {
-  mesh: THREE.Mesh;
+/** Modèle de copeau et ses copies, dessinées en un seul appel. */
+interface ModelObject {
+  mesh: THREE.InstancedMesh;
   source: ChipMesh;
-  wire?: THREE.LineSegments;
+  /** Indices des copeaux (dans l'ordre des transformations) qui sont des copies de ce modèle. */
+  chips: number[];
+  /** Filaire : une géométrie partagée, un objet par copie. */
+  wire?: THREE.Group;
 }
 
 /** Viewport 3D : MatCap argile, grille d'usinage, axes, filaire et damier UV. */
@@ -33,7 +37,7 @@ export class Viewer {
   private readonly binEdgeMaterial = new THREE.LineBasicMaterial({ color: 0xaab3c2, transparent: true, opacity: 0.55, depthWrite: false });
   private readonly gridGroup = new THREE.Group();
   private readonly axes: THREE.AxesHelper;
-  private chips: ChipObject[] = [];
+  private models: ModelObject[] = [];
   /** Aperçu de plage : copeaux fantômes translucides (minimum, maximum). */
   private readonly ghostGroup = new THREE.Group();
   private readonly ghostMaterials: THREE.MeshMatcapMaterial[];
@@ -152,24 +156,33 @@ export class Viewer {
     this.needsRender = true;
   }
 
-  /** Remplace les copeaux affichés. */
+  /**
+   * Remplace les copeaux affichés : `meshes[i]` est le maillage du copeau i. Les copeaux qui
+   * partagent le même objet maillage sont des copies d'un modèle, dessinées ensemble.
+   */
   setChips(meshes: ChipMesh[], transforms: RigidTransform[]): void {
-    for (const c of this.chips) {
-      c.mesh.geometry.dispose();
-      c.wire?.geometry.dispose();
+    for (const m of this.models) {
+      m.mesh.geometry.dispose();
+      m.mesh.dispose();
+      disposeWire(m);
     }
     this.root.clear();
-    this.chips = meshes.map((m, i) => {
-      const geo = buildGeometry(m, this.uv);
-      const mesh = new THREE.Mesh(geo, m.colors ? this.colorMaterial : this.material);
-      mesh.matrixAutoUpdate = false;
-      const obj: ChipObject = { mesh, source: m };
-      if (this.wireframe) this.attachWire(obj);
-      this.root.add(mesh);
-      this.applyTransform(obj, transforms[i]);
-      return obj;
+    const copies = new Map<ChipMesh, number[]>();
+    meshes.forEach((m, i) => {
+      const list = copies.get(m);
+      if (list) list.push(i);
+      else copies.set(m, [i]);
     });
-    this.needsRender = true;
+    this.models = [...copies].map(([source, chips]) => {
+      const mesh = new THREE.InstancedMesh(buildGeometry(source, this.uv), source.colors ? this.colorMaterial : this.material, chips.length);
+      // Les copies sont dispersées dans tout le tas : tri par modèle inutile.
+      mesh.frustumCulled = false;
+      const model: ModelObject = { mesh, source, chips };
+      if (this.wireframe) this.attachWire(model);
+      this.root.add(mesh);
+      return model;
+    });
+    this.updateTransforms(transforms);
   }
 
   /** Copeaux fantômes de l'aperçu de plage, placés comme le copeau affiché ; [] les retire. */
@@ -214,22 +227,40 @@ export class Viewer {
   }
 
   updateTransforms(transforms: RigidTransform[]): void {
-    this.chips.forEach((c, i) => this.applyTransform(c, transforms[i]));
+    const m = new THREE.Matrix4();
+    const one = new THREE.Vector3(1, 1, 1);
+    const t = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    for (const model of this.models) {
+      model.chips.forEach((chip, k) => {
+        const tr = transforms[chip];
+        if (!tr) return;
+        m.compose(t.set(...tr.t), q.set(...tr.q), one);
+        model.mesh.setMatrixAt(k, m);
+        const wire = model.wire?.children[k];
+        if (wire) {
+          wire.matrix.copy(m);
+          wire.matrixWorldNeedsUpdate = true;
+        }
+      });
+      model.mesh.instanceMatrix.needsUpdate = true;
+    }
     this.needsRender = true;
   }
 
-  private applyTransform(c: ChipObject, t: RigidTransform | undefined): void {
-    if (!t) return;
-    c.mesh.matrix.compose(new THREE.Vector3(...t.t), new THREE.Quaternion(...t.q), new THREE.Vector3(1, 1, 1));
-    c.mesh.matrixWorldNeedsUpdate = true;
-  }
-
-  private attachWire(c: ChipObject): void {
-    if (!c.wire) {
-      c.wire = new THREE.LineSegments(buildWireGeometry(c.source), this.wireMaterial);
-      c.wire.renderOrder = 1;
+  private attachWire(model: ModelObject): void {
+    if (!model.wire) {
+      const geo = buildWireGeometry(model.source);
+      model.wire = new THREE.Group();
+      for (let k = 0; k < model.chips.length; k++) {
+        const line = new THREE.LineSegments(geo, this.wireMaterial);
+        line.renderOrder = 1;
+        line.matrixAutoUpdate = false;
+        model.mesh.getMatrixAt(k, line.matrix);
+        model.wire.add(line);
+      }
     }
-    c.mesh.add(c.wire);
+    this.root.add(model.wire);
   }
 
   setMatcap(id: string): void {
@@ -244,9 +275,9 @@ export class Viewer {
 
   setWireframe(on: boolean): void {
     this.wireframe = on;
-    for (const c of this.chips) {
-      if (on) this.attachWire(c);
-      else if (c.wire) c.mesh.remove(c.wire);
+    for (const m of this.models) {
+      if (on) this.attachWire(m);
+      else if (m.wire) this.root.remove(m.wire);
     }
     this.needsRender = true;
   }
@@ -262,8 +293,8 @@ export class Viewer {
 
   setUvPreview(uv: UvPreview): void {
     this.uv = uv;
-    for (const c of this.chips) {
-      c.mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(buildUv(c.source, uv), 2));
+    for (const m of this.models) {
+      m.mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(buildUv(m.source, uv), 2));
     }
     this.needsRender = true;
   }
@@ -285,10 +316,13 @@ export class Viewer {
   /** Boîte englobante monde de tous les copeaux. */
   bounds(): THREE.Box3 {
     const box = new THREE.Box3();
-    for (const c of this.chips) {
-      c.mesh.geometry.computeBoundingBox();
-      const b = c.mesh.geometry.boundingBox!.clone().applyMatrix4(c.mesh.matrix);
-      box.union(b);
+    const m = new THREE.Matrix4();
+    for (const model of this.models) {
+      model.mesh.geometry.computeBoundingBox();
+      for (let k = 0; k < model.chips.length; k++) {
+        model.mesh.getMatrixAt(k, m);
+        box.union(model.mesh.geometry.boundingBox!.clone().applyMatrix4(m));
+      }
     }
     if (this.binGroup.children.length) box.union(new THREE.Box3().setFromObject(this.binGroup));
     for (const g of this.ghostGroup.children as THREE.Mesh[]) {
@@ -361,12 +395,19 @@ export class Viewer {
   stats(): { chips: number; quads: number; triangles: number; vertices: number } {
     let quads = 0;
     let vertices = 0;
-    for (const c of this.chips) {
-      quads += c.source.quads.length / 4;
-      vertices += c.source.positions.length / 3;
+    let chips = 0;
+    for (const m of this.models) {
+      chips += m.chips.length;
+      quads += (m.source.quads.length / 4) * m.chips.length;
+      vertices += (m.source.positions.length / 3) * m.chips.length;
     }
-    return { chips: this.chips.length, quads, triangles: quads * 2, vertices };
+    return { chips, quads, triangles: quads * 2, vertices };
   }
+}
+
+function disposeWire(m: ModelObject): void {
+  const line = m.wire?.children[0] as THREE.LineSegments | undefined;
+  line?.geometry.dispose();
 }
 
 function buildUv(m: ChipMesh, uv: UvPreview): Float32Array {

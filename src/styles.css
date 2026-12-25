@@ -1750,7 +1750,7 @@ body[data-panel="tas"]:not(.sidebar-collapsed) .cf-vp-stale {
 
 /* ================================================================== Boîtes de dialogue */
 .cf-dialog {
-  width: min(520px, calc(100vw - 32px));
+  width: min(580px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   margin: auto;
   padding: 0;
@@ -1858,7 +1858,7 @@ body[data-panel="tas"]:not(.sidebar-collapsed) .cf-vp-stale {
 
 .cf-formats {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
 .cf-format {

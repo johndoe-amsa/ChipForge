@@ -1,7 +1,6 @@
 import type { ChipMesh } from '../core/geometry/mesh';
 import type { QualitySettings } from '../core/params';
-import type { RigidTransform } from '../core/export/transform';
-import type { ChipSpec, ExportOptions, ExportedFile, WorkerRequest, WorkerResponse } from './protocol';
+import type { ChipSpec, ExportFormat, ExportOptions, ExportedFile, Placement, WorkerRequest, WorkerResponse } from './protocol';
 
 type Progress = (done: number, total: number) => void;
 
@@ -52,14 +51,14 @@ class GeometryWorker {
   }
 
   async export(
-    format: 'obj' | 'step',
+    format: ExportFormat,
     chips: ChipSpec[],
-    transforms: RigidTransform[],
+    placements: Placement[],
     quality: QualitySettings,
     options: ExportOptions,
     progress?: Progress,
-  ): Promise<{ file: ExportedFile; stats: { chips: number; quads: number; vertices: number; bytes: number }; ms: number }> {
-    const res = await this.send({ type: 'export', id: this.nextId++, format, chips, transforms, quality, options }, progress);
+  ): Promise<{ file: ExportedFile; stats: { chips: number; models: number; quads: number; vertices: number; bytes: number }; ms: number }> {
+    const res = await this.send({ type: 'export', id: this.nextId++, format, chips, placements, quality, options }, progress);
     if (res.type !== 'exported') throw new Error('Export interrompu');
     return { file: res.file, stats: res.stats, ms: res.ms };
   }

@@ -81,6 +81,7 @@ export function parsePreset(text: string, fallbackParams: ChipParams, fallbackSe
   const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
   const pile: PileSettings = {
     count: Math.round(num(own(pr, 'count'), 1, MAX_PILE_COUNT, DEFAULT_PILE.count)),
+    models: Math.round(num(own(pr, 'models'), 1, MAX_PILE_COUNT, DEFAULT_PILE.models)),
     spread: num(own(pr, 'spread'), 0, 2000, DEFAULT_PILE.spread),
     physics: bool(own(pr, 'physics'), DEFAULT_PILE.physics),
     precision: own(pr, 'precision') === 'precise' ? 'precise' : 'rapide',

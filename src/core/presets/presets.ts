@@ -438,6 +438,8 @@ export const MAX_PILE_COUNT = 1000;
 
 export interface PileSettings {
   count: number;
+  /** Nombre de modèles différents : au-delà, les copeaux du tas reprennent ces modèles. */
+  models: number;
   /** Rayon de la zone de chute (mm). 0 = automatique. */
   spread: number;
   physics: boolean;
@@ -457,6 +459,7 @@ export interface PileSettings {
 
 export const DEFAULT_PILE: PileSettings = {
   count: 40,
+  models: 30,
   spread: 0,
   physics: true,
   precision: 'rapide',

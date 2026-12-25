@@ -237,7 +237,7 @@ function buildTopbar(app: App, root: HTMLElement, ctx: { showPanel: (id: string)
     { icon: 'reset', label: 'Revenir au preset', hint: 'Annule toutes les modifications de paramètres', onClick: () => app.resetParams() },
   ]);
 
-  const exportBtn = h('button', { class: 'cf-btn cf-btn-primary', title: 'Exporter en OBJ ou STEP (E)', attrs: { type: 'button' } }, [icon('download'), h('span', { class: 'cf-hide-sm', text: 'Exporter' })]);
+  const exportBtn = h('button', { class: 'cf-btn cf-btn-primary', title: 'Exporter en GLB, OBJ ou STEP (E)', attrs: { type: 'button' } }, [icon('download'), h('span', { class: 'cf-hide-sm', text: 'Exporter' })]);
   exportBtn.addEventListener('click', () => ctx.exportDialog.open());
 
   root.append(

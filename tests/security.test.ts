@@ -110,7 +110,7 @@ describe('import de presets (données non fiables)', () => {
       "__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},
       "selection":{"material":"../../etc","form":"9.9","process":"tournage"},
       "params":{"length":1e308,"thickness":-5,"width":"12","burrSide":"<script>","__proto__":{"polluted":true},"evil":1},
-      "seed":-12.7,"pile":{"count":100000,"variability":5,"physics":"oui"}}`;
+      "seed":-12.7,"pile":{"count":100000,"models":-3,"variability":5,"physics":"oui"}}`;
     const p = parse(evil);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(p.name).not.toMatch(/[<>]/);
@@ -123,6 +123,7 @@ describe('import de presets (données non fiables)', () => {
     expect((p.params as unknown as Record<string, unknown>).evil).toBeUndefined();
     expect(p.seed).toBe(12);
     expect(p.pile.count).toBe(MAX_PILE_COUNT);
+    expect(p.pile.models).toBe(1);
     expect(p.random.variability).toBe(1);
     expect(p.pile.physics).toBe(DEFAULT_PILE.physics);
   });
