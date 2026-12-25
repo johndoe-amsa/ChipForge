@@ -36,10 +36,15 @@ export interface ViewSettings {
   tier: PreviewTier;
 }
 
+/** Millimètres couverts par une unité UV (et par les textures jointes). */
+export const DEFAULT_UV_SCALE = 5;
+
 export interface ExportSettings {
   unit: LengthUnit;
   uvMode: UvMode;
   uvScaleMM: number;
+  /** OBJ : textures de relief et de rugosité jointes. */
+  textures: boolean;
   meshDetail: MeshDetail;
   stepDetail: StepDetail;
   baseName: string;
@@ -133,7 +138,7 @@ export class App {
       drawn: false,
       solo: [],
       view: { matcap: 'argile', wireframe: false, uvChecker: false, grid: true, axes: true, tier: 'rapide' },
-      exp: { unit: 'mm', uvMode: 'reel', uvScaleMM: 10, meshDetail: 'fin', stepDetail: 'standard', baseName: '' },
+      exp: { unit: 'mm', uvMode: 'reel', uvScaleMM: DEFAULT_UV_SCALE, textures: true, meshDetail: 'fin', stepDetail: 'standard', baseName: '' },
     };
     this.viewer = new Viewer(viewport);
     this.viewer.setUvPreview({ mode: this.state.exp.uvMode, scaleMM: this.state.exp.uvScaleMM });
@@ -661,6 +666,8 @@ export class App {
           unit: s.exp.unit,
           uvMode: s.exp.uvMode,
           uvScaleMM: s.exp.uvScaleMM,
+          material: s.selection.material,
+          textures: s.exp.textures,
           baseName,
           bin: s.mode === 'tas' && s.pile.exportBin && this.bin ? { ...this.bin } : null,
         },

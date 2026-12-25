@@ -1,6 +1,7 @@
 import { DEFAULT_PARAMS, sanitizeParams, type ChipParams } from '../params';
 import { Rng, hashSeed } from '../rng';
 import type { Container } from '../bin';
+import type { SurfaceFinish } from '../export/textures';
 
 /**
  * Presets : Matière × Procédé × Forme ISO 3685.
@@ -26,6 +27,8 @@ export interface MaterialPreset {
   name: string;
   grade: string;
   description: string;
+  /** Aspect au rendu : couleur du métal nu et rugosités (fichier MTL, textures). */
+  finish: SurfaceFinish;
   apply: (p: ChipParams) => void;
 }
 
@@ -53,6 +56,7 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Acier',
     grade: '11SMnPb30 / C45',
     description: 'Acier de décolletage : lamelles régulières, bords légèrement dentelés.',
+    finish: { metallic: 1, color: [0.531, 0.512, 0.496], coupe: 0.2, libre: 0.42, rupture: 0.5 },
     apply: (p) =>
       Object.assign(p, {
         width: 1.2, thickness: 0.12, taper: 0.1, camber: 0.04, camberShape: 0.3, edgeThinning: 0.5,
@@ -68,13 +72,14 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Inox',
     grade: '1.4404 / 316L',
     description: 'Fort écrouissage : copeau épais, lamelles marquées, bords très dentelés et bavures.',
+    finish: { metallic: 1, color: [0.669, 0.639, 0.598], coupe: 0.16, libre: 0.4, rupture: 0.46 },
     apply: (p) =>
       Object.assign(p, {
-        width: 1.2, thickness: 0.15, taper: 0.15, camber: 0.05, camberShape: 0.4, edgeThinning: 0.35,
-        edgeRoundness: 0.25, burr: 12, burrSide: 'deux', crackDensity: 6, crackDepth: 0.12, crackIrregularity: 0.7, crackSide: 'deux',
-        lamellaFreq: 12, lamellaAmp: 5, lamellaIrregularity: 0.6, striationFreq: 10, striationAmp: 1.2,
+        width: 1.2, thickness: 0.15, taper: 0.15, camber: 0.05, camberShape: 0.4, edgeThinning: 0.45,
+        edgeRoundness: 0.25, burr: 12, burrSide: 'deux', crackDensity: 6, crackDepth: 0.11, crackIrregularity: 0.85, crackSide: 'deux',
+        lamellaFreq: 12, lamellaAmp: 10, lamellaIrregularity: 0.7, striationFreq: 10, striationAmp: 1.2,
         wavinessFreq: 0.35, wavinessAmp: 10, segmentFreq: 2, segmentDepth: 0.1, segmentSharpness: 0.5,
-        macroNoise: 0.3, macroNoiseScale: 6, microNoise: 1.6, microNoiseScale: 0.12, thicknessNoise: 0.1,
+        macroNoise: 0.3, macroNoiseScale: 6, microNoise: 1.6, microNoiseScale: 0.1, thicknessNoise: 0.1,
         temperChart: 'fer', temperLevel: 0,
       } satisfies Partial<ChipParams>),
   },
@@ -83,13 +88,14 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Titane',
     grade: 'Ti6Al4V (gr. 5)',
     description: 'Copeau segmenté en dents de scie (cisaillement adiabatique localisé).',
+    finish: { metallic: 1, color: [0.542, 0.497, 0.449], coupe: 0.24, libre: 0.42, rupture: 0.5 },
     apply: (p) =>
       Object.assign(p, {
-        width: 1.1, thickness: 0.1, taper: 0.05, camber: 0.03, camberShape: 0.2, edgeThinning: 0.2,
-        edgeRoundness: 0.2, burr: 3, burrSide: 'B', crackDensity: 8, crackDepth: 0.1, crackIrregularity: 0.5, crackSide: 'deux',
-        lamellaFreq: 6, lamellaAmp: 2, lamellaIrregularity: 0.4, striationFreq: 6, striationAmp: 0.6,
+        width: 1.1, thickness: 0.1, taper: 0.05, camber: 0.03, camberShape: 0.2, edgeThinning: 0.3,
+        edgeRoundness: 0.2, burr: 3, burrSide: 'B', crackDensity: 7, crackDepth: 0.08, crackIrregularity: 0.8, crackSide: 'deux',
+        lamellaFreq: 6, lamellaAmp: 3, lamellaIrregularity: 0.6, striationFreq: 6, striationAmp: 0.6,
         wavinessFreq: 0.2, wavinessAmp: 5, segmentFreq: 12, segmentDepth: 0.45, segmentSharpness: 0.8,
-        macroNoise: 0.2, macroNoiseScale: 8, microNoise: 1, microNoiseScale: 0.1, thicknessNoise: 0.05,
+        macroNoise: 0.2, macroNoiseScale: 8, microNoise: 1.1, microNoiseScale: 0.09, thicknessNoise: 0.05,
         temperChart: 'titane', temperLevel: 0,
       } satisfies Partial<ChipParams>),
   },
@@ -98,11 +104,12 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Laiton',
     grade: 'CuZn39Pb3',
     description: 'Laiton de décolletage : copeau friable et granuleux, fragmentation facile.',
+    finish: { metallic: 1, color: [0.89, 0.7, 0.34], coupe: 0.24, libre: 0.42, rupture: 0.46 },
     apply: (p) =>
       Object.assign(p, {
-        width: 1.2, thickness: 0.1, taper: 0.08, camber: 0.03, camberShape: 0.3, edgeThinning: 0.25,
-        edgeRoundness: 0.5, burr: 0, burrSide: 'aucun', crackDensity: 4, crackDepth: 0.08, crackIrregularity: 0.9, crackSide: 'deux',
-        lamellaFreq: 14, lamellaAmp: 1.5, lamellaIrregularity: 0.3, striationFreq: 6, striationAmp: 0.5,
+        width: 1.2, thickness: 0.1, taper: 0.08, camber: 0.03, camberShape: 0.3, edgeThinning: 0.35,
+        edgeRoundness: 0.5, burr: 0, burrSide: 'aucun', crackDensity: 5, crackDepth: 0.07, crackIrregularity: 0.9, crackSide: 'deux',
+        lamellaFreq: 14, lamellaAmp: 4, lamellaIrregularity: 0.7, striationFreq: 6, striationAmp: 0.5,
         wavinessFreq: 0.4, wavinessAmp: 6, segmentFreq: 4, segmentDepth: 0.15, segmentSharpness: 0.4,
         macroNoise: 0.4, macroNoiseScale: 4, microNoise: 2.5, microNoiseScale: 0.08, thicknessNoise: 0.12,
         temperChart: 'laiton', temperLevel: 0,
@@ -113,10 +120,11 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Plastique',
     grade: 'POM / PEEK',
     description: 'Copeau lisse et souple, sans lamelles, bords arrondis et filandreux.',
+    finish: { metallic: 0, color: [0.8, 0.79, 0.75], coupe: 0.38, libre: 0.5, rupture: 0.55 },
     apply: (p) =>
       Object.assign(p, {
         width: 1.3, thickness: 0.18, taper: 0.05, camber: 0.02, camberShape: 0.1, edgeThinning: 0.15,
-        edgeRoundness: 0.8, burr: 20, burrSide: 'A', crackDensity: 0, crackDepth: 0, crackIrregularity: 0.3, crackSide: 'B',
+        edgeRoundness: 0.8, burr: 20, burrSide: 'A', crackDensity: 0.7, crackDepth: 0.04, crackIrregularity: 0.95, crackSide: 'deux',
         lamellaFreq: 0, lamellaAmp: 0, lamellaIrregularity: 0.2, striationFreq: 3, striationAmp: 1.5,
         wavinessFreq: 0.4, wavinessAmp: 25, segmentFreq: 0, segmentDepth: 0, segmentSharpness: 0.5,
         macroNoise: 0.35, macroNoiseScale: 10, microNoise: 0.4, microNoiseScale: 0.3, thicknessNoise: 0.05,
@@ -128,13 +136,14 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Aluminium',
     grade: 'EN AW-6082 / 7075',
     description: 'Copeau épais et collant, lamelles grossières, bords effilochés (arête rapportée).',
+    finish: { metallic: 1, color: [0.912, 0.914, 0.92], coupe: 0.18, libre: 0.38, rupture: 0.44 },
     apply: (p) =>
       Object.assign(p, {
-        width: 1.3, thickness: 0.2, taper: 0.12, camber: 0.05, camberShape: 0.3, edgeThinning: 0.35,
-        edgeRoundness: 0.4, burr: 15, burrSide: 'deux', crackDensity: 3, crackDepth: 0.1, crackIrregularity: 0.8, crackSide: 'deux',
-        lamellaFreq: 8, lamellaAmp: 6, lamellaIrregularity: 0.7, striationFreq: 5, striationAmp: 1.5,
+        width: 1.3, thickness: 0.2, taper: 0.12, camber: 0.05, camberShape: 0.3, edgeThinning: 0.5,
+        edgeRoundness: 0.4, burr: 15, burrSide: 'deux', crackDensity: 3.5, crackDepth: 0.09, crackIrregularity: 0.9, crackSide: 'deux',
+        lamellaFreq: 9, lamellaAmp: 13, lamellaIrregularity: 0.8, striationFreq: 5, striationAmp: 1.5,
         wavinessFreq: 0.3, wavinessAmp: 12, segmentFreq: 0, segmentDepth: 0, segmentSharpness: 0.5,
-        macroNoise: 0.3, macroNoiseScale: 7, microNoise: 2, microNoiseScale: 0.15, thicknessNoise: 0.15,
+        macroNoise: 0.3, macroNoiseScale: 7, microNoise: 1.8, microNoiseScale: 0.12, thicknessNoise: 0.15,
         temperChart: 'aluminium', temperLevel: 0,
       } satisfies Partial<ChipParams>),
   },
@@ -143,13 +152,14 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Cuivre',
     grade: 'Cu-ETP / CuNi',
     description: 'Très ductile : copeau épais (fort taux de compression), lamelles prononcées.',
+    finish: { metallic: 1, color: [0.93, 0.57, 0.4], coupe: 0.17, libre: 0.36, rupture: 0.42 },
     apply: (p) =>
       Object.assign(p, {
-        width: 1.2, thickness: 0.22, taper: 0.1, camber: 0.04, camberShape: 0.3, edgeThinning: 0.3,
-        edgeRoundness: 0.6, burr: 8, burrSide: 'B', crackDensity: 1, crackDepth: 0.04, crackIrregularity: 0.5, crackSide: 'B',
-        lamellaFreq: 10, lamellaAmp: 7, lamellaIrregularity: 0.5, striationFreq: 6, striationAmp: 1,
+        width: 1.2, thickness: 0.22, taper: 0.1, camber: 0.04, camberShape: 0.3, edgeThinning: 0.45,
+        edgeRoundness: 0.6, burr: 8, burrSide: 'B', crackDensity: 1.5, crackDepth: 0.05, crackIrregularity: 0.85, crackSide: 'B',
+        lamellaFreq: 10, lamellaAmp: 13, lamellaIrregularity: 0.65, striationFreq: 6, striationAmp: 1,
         wavinessFreq: 0.3, wavinessAmp: 10, segmentFreq: 0, segmentDepth: 0, segmentSharpness: 0.5,
-        macroNoise: 0.3, macroNoiseScale: 7, microNoise: 1.2, microNoiseScale: 0.15, thicknessNoise: 0.08,
+        macroNoise: 0.3, macroNoiseScale: 7, microNoise: 1.2, microNoiseScale: 0.12, thicknessNoise: 0.08,
         temperChart: 'cuivre', temperLevel: 0,
       } satisfies Partial<ChipParams>),
   },
@@ -158,11 +168,12 @@ export const MATERIALS: MaterialPreset[] = [
     name: 'Superalliage / trempé',
     grade: 'Inconel 718 / acier > 50 HRC',
     description: 'Copeau mince et raide, fortement segmenté, bords fissurés ; teinte bleu-pourpre du tournage dur à sec.',
+    finish: { metallic: 1, color: [0.6, 0.57, 0.53], coupe: 0.22, libre: 0.4, rupture: 0.48 },
     apply: (p) =>
       Object.assign(p, {
-        width: 1, thickness: 0.08, taper: 0.05, camber: 0.02, camberShape: 0.2, edgeThinning: 0.2,
-        edgeRoundness: 0.15, burr: 0, burrSide: 'aucun', crackDensity: 10, crackDepth: 0.12, crackIrregularity: 0.5, crackSide: 'deux',
-        lamellaFreq: 4, lamellaAmp: 1, lamellaIrregularity: 0.4, striationFreq: 6, striationAmp: 0.5,
+        width: 1, thickness: 0.08, taper: 0.05, camber: 0.02, camberShape: 0.2, edgeThinning: 0.3,
+        edgeRoundness: 0.15, burr: 0, burrSide: 'aucun', crackDensity: 9, crackDepth: 0.09, crackIrregularity: 0.8, crackSide: 'deux',
+        lamellaFreq: 4, lamellaAmp: 1.6, lamellaIrregularity: 0.6, striationFreq: 6, striationAmp: 0.5,
         wavinessFreq: 0.2, wavinessAmp: 4, segmentFreq: 18, segmentDepth: 0.6, segmentSharpness: 0.9,
         macroNoise: 0.15, macroNoiseScale: 8, microNoise: 0.8, microNoiseScale: 0.1, thicknessNoise: 0.05,
         temperChart: 'fer', temperLevel: 0.62, temperSpread: 0.12,

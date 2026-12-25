@@ -1,4 +1,4 @@
-import type { App } from '../app/app';
+import { DEFAULT_UV_SCALE, type App } from '../app/app';
 import type { NumberDef } from '../core/params';
 import { numberControl, segmented, toggleControl } from './controls';
 import { formatCount, h, icon } from './dom';
@@ -19,6 +19,7 @@ function loadFormat(): Format {
 const NOTES: Record<Format, string[]> = {
   obj: [
     'Quads, UV, normales lisses, un objet par copeau, groupes face_coupe / face_libre / flancs / extremites + fichier MTL. Axe vertical Y.',
+    'Matériaux de départ selon la matière (couleur du métal, brillance) et textures EXR de relief et de rugosité, branchées à l’import dans Blender. Une image couvre une unité UV.',
     'Couleurs de revenu : couleurs de sommets (blocs #MRGB, lus par Blender : attribut « Color ») et un matériau MTL par teinte.',
   ],
   step: [
@@ -74,23 +75,31 @@ export function buildExportDialog(app: App): Dialog {
     'cf-seg-block',
   );
   const defUv: NumberDef = { kind: 'number', key: 'length', label: '1 unité UV =', section: 'macro', hint: 'Nombre de millimètres couverts par une répétition de texture.', unit: 'mm', min: 0.5, max: 100, step: 0.1, hardMin: 0.01, hardMax: 10000, log: true };
-  const uvScale = numberControl(defUv, () => app.state.exp.uvScaleMM, (v) => app.setExport({ uvScaleMM: Math.min(10000, Math.max(0.01, v)) }), () => app.state.exp.uvScaleMM !== 10, () => app.setExport({ uvScaleMM: 10 }), 'uv-scale');
+  const uvScale = numberControl(defUv, () => app.state.exp.uvScaleMM, (v) => app.setExport({ uvScaleMM: Math.min(10000, Math.max(0.01, v)) }), () => app.state.exp.uvScaleMM !== DEFAULT_UV_SCALE, () => app.setExport({ uvScaleMM: DEFAULT_UV_SCALE }), 'uv-scale');
   const meshDetail = segmented(
     [
-      { value: 'standard', label: 'Standard', title: 'Jusqu’à 600 k sommets par copeau' },
-      { value: 'fin', label: 'Fin', title: 'Micro-reliefs résolus, jusqu’à 1,5 M sommets par copeau' },
-      { value: 'ultra', label: 'Ultra', title: 'Très dense, jusqu’à 4 M sommets par copeau (fichiers lourds)' },
+      { value: 'standard', label: 'Standard', title: 'Jusqu’à 400 k sommets par copeau' },
+      { value: 'fin', label: 'Fin', title: 'Micro-reliefs résolus, jusqu’à 1,2 M sommets par copeau' },
+      { value: 'ultra', label: 'Ultra', title: 'Très dense, jusqu’à 3 M sommets par copeau (fichiers lourds)' },
     ],
     () => app.state.exp.meshDetail,
     (v) => app.setExport({ meshDetail: v }),
     'cf-seg-block',
   );
-  const objOpts = h('div', { class: 'cf-grid-2' }, [
+  const textures = toggleControl(
+    'Textures de relief et de brillance',
+    'Joint au fichier OBJ les détails trop fins pour le maillage : stries, micro-lamelles, grain des cassures. Environ 20 Mo de plus.',
+    () => app.state.exp.textures,
+    (v) => app.setExport({ textures: v }),
+  );
+  const texturesWrap = h('div', {}, [textures.el]);
+  const objGrid = h('div', { class: 'cf-grid-2' }, [
     field('Résolution du maillage', meshDetail.el),
     field('Unité', unit.el),
     field('Coordonnées UV', uvMode.el),
     h('div', { class: 'cf-uv-scale' }, [uvScale.el]),
   ]);
+  const objOpts = h('div', {}, [objGrid, texturesWrap]);
 
   // --- Options STEP
   const stepDetail = segmented(
@@ -158,8 +167,9 @@ export function buildExportDialog(app: App): Dialog {
     stepCard.setAttribute('aria-checked', String(!obj));
     objOpts.hidden = !obj;
     stepOpts.hidden = obj;
-    for (const c of [unit, uvMode, uvScale, meshDetail, stepDetail, exportBin]) c.refresh();
+    for (const c of [unit, uvMode, uvScale, meshDetail, stepDetail, exportBin, textures]) c.refresh();
     (uvScale.el.parentElement as HTMLElement).hidden = app.state.exp.uvMode !== 'reel';
+    texturesWrap.hidden = app.state.exp.uvMode !== 'reel';
     nameInput.placeholder = app.defaultBaseName();
     if (document.activeElement !== nameInput) nameInput.value = app.state.exp.baseName;
     ext.textContent = obj ? '.zip' : '.stp';

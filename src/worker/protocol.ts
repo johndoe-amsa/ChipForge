@@ -15,6 +15,10 @@ export interface ExportOptions {
   uvMode: UvMode;
   uvScaleMM: number;
   baseName: string;
+  /** Matière du preset : couleur et rugosité des matériaux de l'OBJ. */
+  material: string;
+  /** OBJ : joindre les textures de relief et de rugosité (UV à l'échelle réelle seulement). */
+  textures: boolean;
   /** Bac à copeaux à exporter avec le tas, ou null. */
   bin: BinGeometry | null;
 }

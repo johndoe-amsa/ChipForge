@@ -1,6 +1,7 @@
 import { GROUP_NAMES, type ChipMesh } from '../geometry/mesh';
 import type { RGB } from '../temper';
 import { BOX_FACES, boxCorners, type Box } from '../bin';
+import { GROUP_TEXTURE, textureFile, type SurfaceFinish } from './textures';
 import { rotateVectors, transformPoints, type RigidTransform } from './transform';
 
 export type LengthUnit = 'mm' | 'm';
@@ -13,6 +14,8 @@ export interface ObjOptions {
   uvScaleMM: number;
   /** Nom de la bibliothèque de matériaux référencée. */
   mtlName: string;
+  /** Décale les UV de chaque copeau (échelle réelle) : une texture répétée ne tombe jamais pareil. */
+  uvShift?: boolean;
 }
 
 export interface ExportItem {
@@ -86,6 +89,7 @@ export class ObjWriter {
   private vBase = 1;
   private tBase = 1;
   private nBase = 1;
+  private count = 0;
   private readonly scale: number;
   private readonly pd: number;
   /** Matériaux de teinte de revenu utilisés (à écrire dans le MTL). */
@@ -127,7 +131,12 @@ export class ObjWriter {
     }
     const uv = opt.uvMode === 'reel' ? m.uvMM : m.uv01;
     const us = opt.uvMode === 'reel' ? 1 / Math.max(1e-6, opt.uvScaleMM) : 1;
-    for (let i = 0; i < uv.length; i += 2) sink.push(`vt ${fmt(uv[i] * us, 6)} ${fmt(uv[i + 1] * us, 6)}\n`);
+    // Suite de faible discrépance : décalages bien répartis, sans deux copeaux voisins semblables.
+    const shift = opt.uvShift && opt.uvMode === 'reel' ? this.count : 0;
+    const du = (shift * 0.7548776662) % 1;
+    const dv = (shift * 0.5698402909) % 1;
+    this.count++;
+    for (let i = 0; i < uv.length; i += 2) sink.push(`vt ${fmt(uv[i] * us + du, 6)} ${fmt(uv[i + 1] * us + dv, 6)}\n`);
     for (let i = 0; i < N.length; i += 3) sink.push(`vn ${fmt(N[i], 4)} ${fmt(N[i + 1], 4)} ${fmt(N[i + 2], 4)}\n`);
     sink.push('s 1\n');
     for (let g = 0; g < GROUP_NAMES.length; g++) {
@@ -210,21 +219,41 @@ const GROUP_MTL: Record<string, { k: number; ks: number; ns: number; comment: st
   extremites: { k: 0.4, ks: 0.5, ns: 250, comment: 'Faces de rupture aux extrémités' },
 };
 
+/** Aspect de la matière au rendu, écrit dans le MTL. */
+export interface MaterialLook {
+  finish: SurfaceFinish;
+  /** Dossier des textures de relief et de rugosité, ou null sans textures. */
+  textureDir: string | null;
+}
+
+/** Extension PBR du MTL : métal, rugosité et textures (lue par Blender, ignorée ailleurs). */
+function pbr(group: string, look: MaterialLook): string {
+  const kind = GROUP_TEXTURE[group] ?? 'rupture';
+  let s = `Pm ${look.finish.metallic}\nPr ${fmt(look.finish[kind], 3)}\n`;
+  if (look.textureDir !== null) {
+    s += `map_Pr ${look.textureDir}/${textureFile(kind, 'rugosite')}\n`;
+    s += `map_Bump -bm 1 ${look.textureDir}/${textureFile(kind, 'relief')}\n`;
+  }
+  return s;
+}
+
 /**
- * Bibliothèque de matériaux : un matériau neutre par groupe de faces, plus un matériau par
- * groupe et par teinte de revenu utilisée (Kd = couleur de la teinte, sRGB).
+ * Bibliothèque de matériaux : un matériau par groupe de faces (gris neutre, ou aspect
+ * `look` de la matière), plus un matériau par groupe et par teinte de revenu utilisée (Kd =
+ * couleur de la teinte, sRGB).
  */
-export function writeMTL(temper: Iterable<TemperMaterial> = [], withBin = false): string {
-  let s = '# ChipForge — matériaux neutres, à remplacer dans Blender / KeyShot\n';
+export function writeMTL(temper: Iterable<TemperMaterial> = [], withBin = false, look: MaterialLook | null = null): string {
+  let s = `# ChipForge — ${look ? 'matériaux de départ (métal, rugosité, relief)' : 'matériaux neutres, à remplacer dans Blender / KeyShot'}\n`;
   for (const name of GROUP_NAMES) {
     const g = GROUP_MTL[name];
-    s += `\n# ${g.comment}\nnewmtl ${name}\nKa 0 0 0\nKd ${g.k} ${g.k} ${g.k}\nKs ${g.ks} ${g.ks} ${g.ks}\nNs ${g.ns}\nd 1\nillum 2\n`;
+    const kd = look ? look.finish.color.map((c) => fmt(c, 3)).join(' ') : `${g.k} ${g.k} ${g.k}`;
+    s += `\n# ${g.comment}\nnewmtl ${name}\nKa 0 0 0\nKd ${kd}\nKs ${g.ks} ${g.ks} ${g.ks}\nNs ${g.ns}\nd 1\nillum 2\n${look ? pbr(name, look) : ''}`;
   }
   const list = [...temper].sort((a, b) => a.name.localeCompare(b.name));
   if (list.length) s += '\n# Couleurs de revenu : un matériau par groupe de faces et par teinte (couleur de base métallique)\n';
   for (const t of list) {
     const g = GROUP_MTL[t.group] ?? GROUP_MTL.flancs;
-    s += `\nnewmtl ${t.name}\nKa 0 0 0\nKd ${fmt(t.rgb[0], 4)} ${fmt(t.rgb[1], 4)} ${fmt(t.rgb[2], 4)}\nKs ${g.ks} ${g.ks} ${g.ks}\nNs ${g.ns}\nd 1\nillum 2\n`;
+    s += `\nnewmtl ${t.name}\nKa 0 0 0\nKd ${fmt(t.rgb[0], 4)} ${fmt(t.rgb[1], 4)} ${fmt(t.rgb[2], 4)}\nKs ${g.ks} ${g.ks} ${g.ks}\nNs ${g.ns}\nd 1\nillum 2\n${look ? pbr(t.group, look) : ''}`;
   }
   if (withBin) s += '\n# Bac à copeaux (tôle)\nnewmtl bac\nKa 0 0 0\nKd 0.45 0.47 0.5\nKs 0.3 0.3 0.3\nNs 60\nd 1\nillum 2\n';
   return s;

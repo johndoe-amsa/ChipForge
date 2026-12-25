@@ -132,12 +132,22 @@ puis le moule est retiré et les bords s'affaissent un peu. La taille de la pyra
 
 ## Exports
 
-### OBJ (archive `.zip` = `.obj` + `.mtl`)
+### OBJ (archive `.zip` = `.obj` + `.mtl` + textures)
 - Maillage **quad** soudé, **normales lisses** (séparées aux faces de rupture), **UV** sans recouvrement :
-  - *échelle réelle* (défaut) : 1 unité UV = *n* mm, donc densité de texels identique sur tous les copeaux d'un tas ;
+  - *échelle réelle* (défaut) : 1 unité UV = *n* mm (5 par défaut), donc densité de texels identique sur tous les copeaux d'un tas ;
   - *0–1 par copeau* : îlots empilés (face de coupe, face libre, flancs, extrémités).
 - Un objet `o copeau_###` par copeau ; 4 groupes de faces avec `usemtl face_coupe | face_libre | flancs | extremites`.
   Il suffit d'assigner un matériau par groupe dans Blender ou KeyShot.
+- **Matériaux de départ** : couleur du métal, `Pm` (métal) et `Pr` (rugosité) selon la matière et le groupe de faces.
+- **Textures de relief et de brillance** (option, UV à l'échelle réelle) : dossier `<nom>_textures`, trois paires d'images
+  calculées à l'export, qui se raccordent sur leurs quatre côtés et couvrent chacune une unité UV :
+  - `coupe_*` : stries, rayures et traînées dans le sens de l'écoulement ; `libre_*` : micro-lamelles et grain ;
+    `rupture_*` (flancs et extrémités) : cupules d'arrachement ;
+  - `*_relief.exr` : carte de normales (convention OpenGL) aux pentes réelles, à utiliser avec une intensité de 1 ;
+    `*_rugosite.exr` : rugosité. Le format EXR est linéaire : Blender (testé avec les versions 4.2 et 5.3) branche les
+    images à l'import et les lit sans réglage d'espace colorimétrique, alors qu'il lirait un PNG en sRGB ;
+  - les UV de chaque copeau d'un tas sont décalées, pour que la répétition des images ne se voie pas ;
+  - au-delà d'environ 10 mm par unité UV, les détails les plus fins ne tiennent plus dans les pixels et disparaissent.
 - Unité **mm** (défaut) ou **m** (taille réelle à l'import Blender). Axe vertical **+Y** (import Blender par défaut).
 - **Couleurs de revenu** :
   - couleurs de sommets en blocs `#MRGB` (format ZBrush, sRGB). Blender (testé avec la 4.2) les importe dans l'attribut
@@ -190,7 +200,7 @@ Le site est 100 % statique : pas de serveur, pas de variable d'environnement, pa
 | Import de presets | JSON limité à 256 Ko. Seules les clés connues sont lues (protection contre la pollution de prototype), les valeurs sont bornées et les identifiants vérifiés contre les listes internes. Rien n'est exécuté. |
 | Dépendances | 3 bibliothèques d'exécution (`three`, `fflate`, `@dimforge/rapier3d-compat`), versions **figées** + `package-lock.json`. `.npmrc` : `ignore-scripts=true` (aucun script d'installation tiers exécuté). `npm audit` : 0 vulnérabilité. |
 | CI | `.github/workflows/ci.yml` : audit, typage, tests, build et contrôle du bundle, à chaque push. Droits en lecture seule, actions GitHub figées par SHA de commit. `.github/dependabot.yml` : pas de montée de version automatique (versions figées) ; activer « Dependabot security updates » dans *Settings → Code security* pour recevoir les correctifs de sécurité. |
-| Fichiers générés | OBJ, MTL et STEP sont du texte pur. Les noms de fichiers sont assainis. Les téléchargements se font en local (Blob), sans réseau. |
+| Fichiers générés | OBJ, MTL et STEP sont du texte pur ; les textures sont des images EXR sans métadonnées personnelles. Les noms de fichiers sont assainis. Les téléchargements se font en local (Blob), sans réseau. |
 
 ## Développement
 
@@ -222,6 +232,8 @@ src/
     presets/presets.ts  ISO 3685, matières, procédés, raccourcis, variation globale autour du preset
     random.ts           aléatoire : variation globale / ciblée, plages par paramètre, validation à l'import
     export/obj.ts       OBJ/MTL en flux
+    export/textures.ts  textures calculées de relief et de rugosité
+    export/exr.ts       écriture OpenEXR
     export/step.ts      STEP AP214 B-Rep NURBS en flux
   worker/               génération et export hors du thread d'interface
   physics/pile.ts       chute physique (Rapier, chargé à la demande)

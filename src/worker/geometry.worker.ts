@@ -1,10 +1,12 @@
 /// <reference lib="webworker" />
-import { Zip, ZipDeflate, strToU8 } from 'fflate';
+import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
 import { buildChipGrid } from '../core/geometry/chip';
 import { gridToMesh, type ChipMesh } from '../core/geometry/mesh';
 import { ObjWriter, writeMTL } from '../core/export/obj';
 import { writeSTEPStream, type StepItem } from '../core/export/step';
 import { safeFileName } from '../core/export/transform';
+import { TEXTURE_KINDS, encodeTexture, textureFile, textureMaps, textureSpec } from '../core/export/textures';
+import { findMaterial } from '../core/presets/presets';
 import { sanitizeParams } from '../core/params';
 import { meshTransferables, type ExportedFile, type WorkerRequest, type WorkerResponse } from './protocol';
 import { binBoxes, type BinGeometry } from '../core/bin';
@@ -81,7 +83,8 @@ async function exportFile(req: Extract<WorkerRequest, { type: 'export' }>): Prom
     const mtlName = `${base}.mtl`;
     const objEntry = new ZipDeflate(`${base}.obj`, { level: 6 });
     zip.add(objEntry);
-    const writer = new ObjWriter({ ...req.options, mtlName }, (chunk) => objEntry.push(chunk, false));
+    const textured = req.options.textures && req.options.uvMode === 'reel' && total > 0;
+    const writer = new ObjWriter({ ...req.options, mtlName, uvShift: textured }, (chunk) => objEntry.push(chunk, false));
     for (let i = 0; i < total; i++) {
       const c = req.chips[i];
       const mesh = gridToMesh(buildChipGrid(sanitizeParams(c.params), c.seed >>> 0, req.quality));
@@ -97,7 +100,22 @@ async function exportFile(req: Extract<WorkerRequest, { type: 'export' }>): Prom
     objEntry.push(new Uint8Array(0), true);
     const mtl = new ZipDeflate(mtlName, { level: 6 });
     zip.add(mtl);
-    mtl.push(strToU8(writeMTL(writer.temperMaterials.values(), writer.hasBin)), true);
+    const { finish: look } = findMaterial(req.options.material);
+    const textureDir = textured ? `${base}_textures` : null;
+    mtl.push(strToU8(writeMTL(writer.temperMaterials.values(), writer.hasBin, { finish: look, textureDir })), true);
+    if (textured) {
+      const spec = textureSpec(sanitizeParams(req.chips[0].params), look, req.options.uvScaleMM);
+      for (const kind of TEXTURE_KINDS) {
+        const files = encodeTexture(textureMaps(kind, spec), spec.sizeMM);
+        for (const [map, data] of [['relief', files.relief], ['rugosite', files.roughness]] as const) {
+          // Images déjà compressées : rangées telles quelles dans l'archive.
+          const entry = new ZipPassThrough(`${textureDir}/${textureFile(kind, map)}`);
+          zip.add(entry);
+          entry.push(data, true);
+        }
+        await yieldToEvents();
+      }
+    }
     zip.end();
     if (zipError) throw zipError;
     finish({ name: `${base}.zip`, mime: 'application/zip', parts, size: parts.reduce((a, p) => a + p.length, 0) });
